@@ -1,6 +1,6 @@
 # Almacenamiento y recuperación de mensajes de buzón (VMS)
 
-- **Versión:** 1.0 · **Fecha:** 26 de octubre de 2026
+- **Versión:** 1.1 · **Fecha:** 26 de octubre de 2026 · **Actualizado:** 9 de diciembre de 2026
 - **Estado:** borrador técnico para revisión. La parte "estado actual" describe la maqueta DEV; la parte "objetivo" es una **propuesta** no implementada.
 - **Diagramas asociados:**
   - `arquitectura_alto_nivel.drawio` — página 1 *Vista lógica actual (DEV)* y página 2 *Vista objetivo producción (buzones)*.
@@ -8,6 +8,17 @@
 - **Documentos relacionados:** `HLD_Maqueta_IMS_uVAS.md` (HLD del entorno DEV) y `matriz_formatos_audio.md` (matriz de formatos de audio, en elaboración por separado; este documento no depende de su contenido).
 
 > Convención de evidencias: [CODE] código/configuración versionada en el repo · [CONFIG] entorno/inventario · [DOC] documentación o bitácora · [INFERENCE] deducción técnica · [ASSUMPTION] supuesto que debe validarse o aprobarse.
+
+> **Actualización 2026-12-09 — escala operador (Millicom, millones de buzones).** Parte del objetivo de este documento ya está implementada y desplegada en DEV; el resto sigue siendo propuesta. Resumen y dimensionamiento en [CAMBIOS_ARQUITECTURA_ESCALABLE.md](CAMBIOS_ARQUITECTURA_ESCALABLE.md).
+>
+> | Decisión | Estado al 2026-12-09 |
+> |---|---|
+> | D3 metadatos en BD servidor | **Implementado con MySQL** (no PostgreSQL todavía): `vas.mailbox` es la fuente de verdad de los buzones y el índice de `mod_voicemail` (`voicemail_msgs`, `voicemail_prefs`) está en la BD `freeswitch`, compartido por todas las réplicas. [CODE] |
+> | D5 FreeSWITCH sin estado | **Implementado**: pool de 2 réplicas detrás del dispatcher de AS-Front (hash por dueño, failover), directorio dinámico `directorio.lua`. [CODE] |
+> | D1 objetos S3 / D10 Opus | **Pendiente**: en DEV las réplicas comparten el volumen `mims3_fs_voicemail` porque viven en el mismo nodo; entre nodos hace falta S3/MinIO o NFS. [CONFIG] |
+> | §2.1 persistencia | Superado: desde QA-11 los mensajes y el índice tienen volumen; desde hoy el índice vive en MySQL. [CODE] |
+>
+> **Escala de referencia actualizada** (escenario medio, 5 msg × 30 s por buzón; neto / aprovisionado): 1 M buzones → WAV 2,5 / 6,5 TB, Opus 0,32 / 0,83 TB · 10 M → WAV 24,9 / 64,6 TB, Opus 3,2 / 8,3 TB · 30 M → WAV 74,6 / 194 TB, Opus 9,6 / 25 TB (`scripts/estimar_almacenamiento_vms.py --buzones N`). [CODE]
 
 ## 1. Pregunta que responde este documento
 

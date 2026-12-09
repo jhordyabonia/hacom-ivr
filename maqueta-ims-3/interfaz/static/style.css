@@ -109,3 +109,14 @@ footer { text-align: center; color: var(--muted); font-size: 12px; padding: 16px
   vertical-align: -2px; margin-right: 6px; }
 @keyframes sp { to { transform: rotate(360deg); } }
 .dim { color: #5b6b7d; }
+/* ---------- Terminales ---------- */
+.term-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px 16px; align-items: end; }
+.term-form label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.term-form label.check { flex-direction: row; align-items: center; gap: 8px; grid-column: 1 / -1; }
+.term-form .ops { grid-column: 1 / -1; }
+.term-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.term-table th, .term-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid rgba(127,127,127,.25); }
+.term-table .ok { color: #2e9e5b; font-weight: bold; }
+.term-table .ko { color: #c0392b; font-weight: bold; }
+.creds { margin-top: 12px; }
+.creds .warn { color: #b9770e; font-weight: bold; }

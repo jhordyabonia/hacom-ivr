@@ -15,6 +15,8 @@ Rama: `feature/feat-02` · Fecha: 2026-10-06 · Actualizado: 2026-10-27 (acceso 
 | 8 | Matriz comparativa de formatos de audio (recomendación: Opus 16 kbit/s) | `06_arquitectura/matriz_formatos_audio.md` |
 | 9 | Pruebas de estrés DEV (CPU, RAM, red, latencias) | `07_pruebas_estres/INFORME_PRUEBAS_ESTRES.md` (+ PDF, gráficas y datos crudos) |
 | 10 | Informe de QA con capturas y registro de defectos | `08_qa/INFORME_QA.md` (+ PDF y `capturas/`) |
+| 11 | Arquitectura escalable para el operador (core del operador, BD de buzones, pool de FreeSWITCH, sobrecarga) — 2026-12-09 | `06_arquitectura/CAMBIOS_ARQUITECTURA_ESCALABLE.md` (+ HLD v1.1, ADR-06 a ADR-10) |
+| 12 | Guion de demo minuto a minuto y recorrido de una llamada | `04_presentaciones/GUION_DEMO_MAQUETA_IMS.md` y `04_presentaciones/recorrido_maqueta_ims.html` |
 
 ## Resultado
 

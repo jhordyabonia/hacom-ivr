@@ -1,0 +1,8 @@
+<configuration name="lua.conf" description="LUA Configuration">
+  <settings>
+    <!-- Directorio dinámico de buzones: cada búsqueda de usuario consulta
+         vas.mailbox (BD de buzones) en lugar de un XML por buzón. -->
+    <param name="xml-handler-script" value="directorio.lua"/>
+    <param name="xml-handler-bindings" value="directory"/>
+  </settings>
+</configuration>

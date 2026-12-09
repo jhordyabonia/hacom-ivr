@@ -143,7 +143,7 @@ loadVMS();
 $("vms-run").addEventListener("click", async () => {
   const btn = $("vms-run");
   setBusy(btn, true);
-  $("vms-result").textContent = "Registrando UE1 y llamando al buzón 0100003…";
+  $("vms-result").textContent = "Registrando UE1 y dejando un mensaje por el IVR 0100002 (buzón 0100003)… ~75 s";
   try {
     const r = await jpost("/api/actions/vms", { ue: "1", dest: "0100003" });
     let txt =
@@ -243,7 +243,7 @@ $("vms-send").addEventListener("click", async () => {
   $("vms-send-result").textContent = "convirtiendo a PCM16 8 kHz…";
   try {
     const wav = await toPcm16Wav8k(vmsAudio.blob);
-    $("vms-send-result").textContent = "enviando al AS y llamando a 0100003…";
+    $("vms-send-result").textContent = "enviando: UE1 llama al IVR 0100002 y graba en el buzón 0100003…";
     const fd = new FormData();
     fd.append("audio", wav, "web_message.wav");
     fd.append("ue", "1");
@@ -326,6 +326,81 @@ async function provision() {
   $("provision-result").textContent = txt || (r.ok ? "Provisionado ✓" : "Error");
   setBusy(btn, false);
 }
+
+/* ---------- terminales (softphone + buzón) ---------- */
+const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const ok = (b) => (b ? '<span class="ok">✓</span>' : '<span class="ko">✗</span>');
+
+async function loadTerminals() {
+  try {
+    const r = await (await fetch("/api/terminals")).json();
+    const rows = (r.terminales || []).map((t) => `<tr>
+        <td><b>${esc(t.msisdn)}</b></td><td>${esc(t.nombre) || '<span class="dim">—</span>'}</td>
+        <td>${ok(t.hss)}</td><td>${ok(t.buzon)}</td><td>${ok(t.pin)}</td><td>${t.mensajes}</td>
+        <td>${t.protegido ? '<span class="dim">prueba E2E</span>'
+          : `<button class="mini danger" onclick="deleteTerminal('${esc(t.msisdn)}')">Eliminar</button>`}</td>
+      </tr>`).join("");
+    $("term-list").innerHTML = rows
+      ? `<table class="term-table"><thead><tr><th>Número</th><th>Nombre</th><th>HSS</th><th>Buzón</th>
+         <th>PIN</th><th>Mensajes</th><th></th></tr></thead><tbody>${rows}</tbody></table>`
+      : '<span class="dim">Sin terminales.</span>';
+    const s = r.softphone || {};
+    $("term-help").innerHTML = `Softphone: servidor <b>${esc(s.servidor)}:${s.puerto}</b> (${esc(s.transporte)}),
+      dominio <code>${esc(s.dominio)}</code>, usuario de autenticación <code>&lt;número&gt;@${esc(s.dominio)}</code>.
+      IVR <b>${esc(s.ivr)}</b> · escuchar el buzón propio <b>0100004</b> con el PIN.`;
+  } catch (e) {
+    $("term-list").textContent = "error: " + e;
+  }
+}
+
+function credsHTML(s) {
+  const rows = [["Servidor (proxy)", `${s.servidor}:${s.puerto}`], ["Transporte", s.transporte],
+    ["Dominio", s.dominio], ["Usuario", s.usuario], ["Usuario de autenticación", s.usuario_auth],
+    ["Contraseña", s.contrasena || "(sin cambios: la que ya tenía)"], ["IVR", s.ivr], ["Buzón", s.buzon]];
+  return `<h3>Datos para configurar el softphone</h3>
+    <div class="kv">${rows.map(([k, v]) => `<div><b>${k}</b> <code>${esc(v)}</code></div>`).join("")}</div>
+    ${s.contrasena ? '<p class="warn">La contraseña solo se muestra ahora: cópiela antes de salir.</p>' : ""}`;
+}
+
+$("term-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const btn = $("term-submit");
+  setBusy(btn, true);
+  $("term-creds").classList.add("hidden");
+  $("term-result").textContent = "Registrando…";
+  try {
+    const r = await jpost("/api/terminals", {
+      msisdn: $("term-msisdn").value.trim(), nombre: $("term-nombre").value.trim(),
+      pin: $("term-pin").value.trim(), nueva_clave: $("term-nueva-clave").checked,
+    });
+    if (r.error) {
+      $("term-result").textContent = "✗ " + r.error;
+    } else {
+      $("term-result").textContent = (r.pasos || [])
+        .map((p) => `${p.ok ? "✓" : "✗"} ${p.paso} — ${p.detalle}`).join("\n") +
+        (r.ok ? `\n\nTerminal ${r.msisdn} registrado.` : "\n\nEl registro no se completó.");
+      if (r.ok) {
+        $("term-creds").innerHTML = credsHTML(r.softphone);
+        $("term-creds").classList.remove("hidden");
+        $("term-pin").value = "";
+      }
+    }
+  } catch (e) {
+    $("term-result").textContent = "error: " + e;
+  }
+  setBusy(btn, false);
+  loadTerminals();
+});
+
+async function deleteTerminal(m) {
+  if (!confirm(`¿Eliminar el terminal ${m}? Se borran el abonado IMS, el buzón con sus mensajes y el PIN.`)) return;
+  const r = await (await fetch("/api/terminals/" + encodeURIComponent(m), { method: "DELETE" })).json();
+  $("term-result").textContent = r.error ? "✗ " + r.error
+    : (r.pasos || []).map((p) => `${p.ok ? "✓" : "✗"} ${p.paso} — ${p.detalle}`).join("\n");
+  $("term-creds").classList.add("hidden");
+  loadTerminals();
+}
+document.querySelector('[data-tab="terminales"]').addEventListener("click", loadTerminals);
 
 /* ---------- logs ---------- */
 const LOG_NODES = ["mims3_pcscf", "mims3_scscf", "mims3_icscf", "mims3_asfront", "mims3_freeswitch", "mims3_pyhss_hss", "mims3_pyhss_api", "mims3_rtpengine", "mims3_dns", "mims3_softphone"];

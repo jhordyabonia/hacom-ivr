@@ -27,8 +27,10 @@ nodes_json() {
   for pair in softphone:UE pcscf:P-CSCF icscf:I-CSCF scscf:S-CSCF asfront:AS-Front freeswitch:FreeSWITCH; do
     svc="mims3_${pair%%:*}"; role="${pair##*:}"
     swarm_locate "$svc" || continue
+    # Todas las réplicas (FreeSWITCH escala a N tareas tras el AS-Front).
     for ip in $(swarm_ssh "${SWARM_HOST[$svc]}" -n \
-        "docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' ${SWARM_CID[$svc]}") \
+        "for c in \$(docker ps -q --filter label=com.docker.swarm.service.name=$svc); do \
+           docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' \$c; done") \
         $(swarm_ssh "$CORE" -n "docker service inspect -f '{{range .Endpoint.VirtualIPs}}{{.Addr}} {{end}}' $svc" | sed 's|/[0-9]*||g'); do
       [ "$first" = 1 ] || echo ","; first=0
       printf '  "%s": "%s"' "$ip" "$role"
@@ -74,6 +76,8 @@ tshark -o esp.enable_null_encryption_decode_heuristic:TRUE \
   < "$OUT/maqueta_ims.pcap" > "$OUT/maqueta_ims_sip_only.pcap"
 python3 "$SCRIPT_DIR/check_3gpp.py" "$OUT/maqueta_ims_sip_only.pcap" --nodes "$OUT/nodes.json" \
   --json "$OUT/check_3gpp.json" > "$OUT/check_3gpp.md"; RC3=$?
+python3 "$SCRIPT_DIR/check_owner_routing.py" "$OUT/maqueta_ims_sip_only.pcap" --nodes "$OUT/nodes.json" \
+  > "$OUT/check_owner_routing.md" || RC3=1
 grep -E '^\s*\[(PASS|FAIL)\]|^PASS:' "$OUT/test_maqueta.log"
 tail -n 30 "$OUT/check_3gpp.md"
 echo "E2E rc=$RC  3GPP rc=$RC3"

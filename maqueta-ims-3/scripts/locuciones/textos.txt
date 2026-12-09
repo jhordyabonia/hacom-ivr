@@ -1,0 +1,19 @@
+ivr_bienvenida|Hola, gracias por llamar. Bienvenido al servicio de atención automática.
+menu|Para consultar su saldo, marque uno. Para recibir ayuda, marque dos. Para terminar la llamada, marque nueve. Si prefiere dejar un mensaje de voz, solo espere en la línea.
+saldo|Su saldo disponible es de quince mil pesos, vigente hasta el final del mes.
+ayuda|Si necesita hablar con un asesor, llame a la línea de atención al cliente. Ahora volvemos al menú principal.
+invalido|Esa opción no es válida. Por favor, inténtelo de nuevo.
+pin_prompt|Bienvenido a su buzón de voz. Por favor, marque su clave de cuatro dígitos.
+pin_invalido|La clave que marcó no es correcta.
+vms_menu|Bienvenido a su buzón de voz. Para escuchar sus mensajes, marque uno. Para borrar todos sus mensajes, marque dos. Para cambiar la contraseña del buzón, marque tres.
+vms_borrados|Listo. Todos sus mensajes fueron borrados.
+vms_clave_no_disponible|Lo sentimos, el cambio de contraseña todavía no está disponible.
+vms_adios|Gracias por llamar. Hasta luego.
+vms_deje_mensaje|Por favor, deje su mensaje después del tono. Cuando termine, puede colgar.
+vms_grabado|Su mensaje fue guardado. Muchas gracias, hasta luego.
+vms_sin_mensajes|No tiene mensajes en su buzón.
+vms_reproduciendo|Estos son sus mensajes, del más reciente al más antiguo.
+vms_siguiente|Siguiente mensaje.
+vms_fin_mensajes|Ya no hay más mensajes.
+vms_escuchar_siguiente|Para escuchar el siguiente mensaje, marque uno.
+vms_opciones_mensaje|Para borrar este mensaje, marque siete. Para guardarlo, marque dos. Para continuar, marque numeral.

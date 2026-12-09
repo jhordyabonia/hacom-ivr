@@ -26,6 +26,9 @@ tshark -o esp.enable_null_encryption_decode_heuristic:TRUE \
   -d tcp.port==6060,sip -d tcp.port==4060,sip -r - -Y sip -w - \
   < "$OUT/maqueta_ims.pcap" > "$OUT/maqueta_ims_sip_only.pcap"
 python3 "$SCRIPT_DIR/check_3gpp.py" "$OUT/maqueta_ims_sip_only.pcap" > "$OUT/check_3gpp.md"; RC3=$?
+# Enrutamiento por dueño de buzón (X-Mailbox-Owner = P-Served-User, afinidad).
+python3 "$SCRIPT_DIR/check_owner_routing.py" "$OUT/maqueta_ims_sip_only.pcap" \
+  > "$OUT/check_owner_routing.md" || RC3=1
 grep -E '^\s*\[(PASS|FAIL)\]|^PASS:' "$OUT/test_maqueta.log"
 tail -n 30 "$OUT/check_3gpp.md"
 echo "E2E rc=$RC  3GPP rc=$RC3"

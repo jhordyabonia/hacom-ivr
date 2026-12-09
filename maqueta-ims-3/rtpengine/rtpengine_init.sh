@@ -29,8 +29,14 @@
 set -x
 RUNTIME=${1:-rtpengine}
 
-if [ "${SWARM_MODE:-0}" = "1" ]; then
-	OVERLAY_IP="$(ip -o -4 addr show dev eth0 scope global | awk 'NR == 1 {split($4, a, "/"); print a[1]}')"
+# Local con acceso externo (docker-compose.local-ext.yml): "int" = IP fija de
+# la red de la maqueta (INTERFACE), "ext" = red con la ruta por defecto.
+if [ "${SWARM_MODE:-0}" = "1" ] || [ -n "$EXT_ADVERTISE_IP" ]; then
+	if [ "${SWARM_MODE:-0}" = "1" ]; then
+		OVERLAY_IP="$(ip -o -4 addr show dev eth0 scope global | awk 'NR == 1 {split($4, a, "/"); print a[1]}')"
+	else
+		OVERLAY_IP="$INTERFACE"
+	fi
 	if [ -z "$OVERLAY_IP" ]; then
 		echo "No se pudo determinar la IP overlay de RTPEngine" >&2
 		exit 1
@@ -91,6 +97,12 @@ else
 fi
 OPTIONS="$OPTIONS --listen-ng=$LISTEN_NG --listen-cli=$LISTEN_CLI --pidfile=$PIDFILE --port-min=$PORT_MIN --port-max=$PORT_MAX "
 OPTIONS="$OPTIONS --table=$TABLE  --tos=$TOS --foreground"
+
+# Control de sobrecarga del plano de usuario: con el tope alcanzado RTPEngine
+# rechaza sesiones nuevas (el P-CSCF responde error) y no degrada las activas.
+if [ -n "$RTP_MAX_SESSIONS" ]; then
+	OPTIONS="$OPTIONS --max-sessions=$RTP_MAX_SESSIONS"
+fi
 
 if test "$NO_FALLBACK" = "yes" ; then
 	OPTIONS="$OPTIONS --no-fallback"

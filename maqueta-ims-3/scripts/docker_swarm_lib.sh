@@ -59,6 +59,18 @@ docker() {
   done
   [ -n "$svc" ] || { command docker "$sub" "$@"; return; }
 
+  # Servicio con varias réplicas (pool de FreeSWITCH): los logs de una sola tarea
+  # no bastan, la llamada pudo caer en otra. Se leen los de todo el servicio.
+  if [ "$sub" = "logs" ]; then
+    local n x sargs=()
+    n=$(swarm_ssh "$SWARM_MANAGER" -n "docker service inspect --format '{{.Spec.Mode.Replicated.Replicas}}' $svc" 2>/dev/null)
+    if [ "${n:-1}" -gt 1 ] 2>/dev/null; then
+      for x in "${args[@]}"; do [ "$x" = "${SWARM_CID[$svc]}" ] && x="$svc"; sargs+=("$x"); done
+      swarm_ssh "$SWARM_MANAGER" -n "docker service logs --raw $(printf '%q ' "${sargs[@]}")"
+      return
+    fi
+  fi
+
   if [ "$sub" = "cp" ]; then # solo local -> contenedor: docker cp <archivo> mims3_x:<ruta>
     local src="${args[0]}" dst="${args[1]#*:}"
     swarm_ssh "${SWARM_HOST[$svc]}" "docker exec -i ${SWARM_CID[$svc]} sh -c $(printf '%q' "cat > '$dst'")" < "$src"

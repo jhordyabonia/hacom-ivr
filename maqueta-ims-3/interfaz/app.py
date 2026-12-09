@@ -43,10 +43,12 @@ VMS_DIR = "/var/lib/freeswitch/storage/vms"
 # Buzón FEAT-02 (mod_voicemail): storage <base>/voicemail/<profile>/<domain>/<mailbox>
 VM2_BASE = "/var/lib/freeswitch/storage/voicemail/default"
 VM2_DOMAIN = os.environ.get("IMS_DOMAIN", "ims.mnc001.mcc001.3gppnetwork.org")
-# Silencio inicial que el AS reproduce antes de empezar a grabar (Answer ->
-# Sleep ~1s -> grabación) ≈ 1-2 s desde CONFIRMED. El padding coloca el
-# contenido justo cuando arranca la grabación del mensaje.
-PROMPT_PAD_S = 2
+# Desde e9cb6e5 el mensaje se deja llamando al IVR 0100002 (ivr_flow.lua):
+# bienvenida (~6 s) + menú (~14 s) + 3 s sin dígito + aviso y tono (~6 s): graba
+# ~31 s después de contestar, en el INBOX del buzón 0100003 (que solo reproduce).
+VM_IVR = "0100002"
+# El padding coloca el audio web justo cuando arranca la grabación.
+PROMPT_PAD_S = 31
 
 CONTAINERS = [
     "mims3_dns", "mims3_mysql", "mims3_redis", "mims3_pyhss_api",
@@ -144,11 +146,27 @@ def get_container(name):
     return client.containers.get(name)
 
 
+def service_logs(name, since):
+    """Logs de TODAS las réplicas de un servicio (FreeSWITCH escala a N tareas y
+    el AS-Front reparte por dueño del buzón: la llamada puede caer en cualquiera)."""
+    if SWARM_MODE:
+        cts = container_client(name).containers.list(
+            filters={"label": f"com.docker.swarm.service.name={name}"})
+    else:
+        cts = [get_container(name)]
+    return "\n".join(c.logs(since=since).decode(errors="replace") for c in cts)
+
+
 def container_ipv4(name):
     container = get_container(name)
     container.reload()
     networks = container.attrs.get("NetworkSettings", {}).get("Networks", {})
-    for network in networks.values():
+    # Red IMS primero: con el overlay de acceso externo (mims3_ext) el P-CSCF
+    # tiene dos redes y el orden alfabético devolvía la externa, inalcanzable
+    # desde el softphone.
+    preferred = os.environ.get("IMS_NETWORK", "mims3_network")
+    ordered = sorted(networks.items(), key=lambda kv: kv[0] != preferred)
+    for _, network in ordered:
         address = network.get("IPAddress")
         if address:
             return address
@@ -250,7 +268,7 @@ def ue_call(ue, dest, log="pjC.log"):
     launcher = (f"rm -f /tmp/{log}; "
                 f"( until grep -aq 'Response msg 200/REGISTER' /tmp/{log} "
                 f"2>/dev/null; do sleep 0.2; done; echo m; sleep 0.5; "
-                f"echo 'sip:{dest}@{DOMAIN}'; sleep 20 ) | "
+                f"echo 'sip:{dest}@{DOMAIN}'; {PJ_QUIT_TAIL} ) | "
                 f"{ue_command(ue)} "
                 f"> /tmp/{log} 2>&1 &")
     sh(SOFTPHONE, f"rm -f /tmp/{log}; {launcher}")
@@ -266,14 +284,40 @@ def launch_pjsua(ue, extra=""):
     # IMPORTANTE: tail -f /dev/null mantiene el stdin abierto; si pjsua recibe EOF
     # (comando lanzado con & sin redirección) cuelga la llamada en curso.
     args = shlex.split(extra)
-    cmd = (f"rm -f /tmp/{c['log']}; tail -f /dev/null | "
+    cmd = (f"rm -f /tmp/{c['log']}; ( {PJ_QUIT_TAIL} ) | "
            f"{ue_command(ue, *args)} > /tmp/{c['log']} 2>&1 &")
-    sh(SOFTPHONE, "pkill -9 -f pjsua; sleep 1", timeout=10)
+    kill_sip()
     return sh(SOFTPHONE, cmd, timeout=10)
 
 
-def kill_sip():
-    sh(SOFTPHONE, "pkill -9 -f pjsua", timeout=10)
+# Cierre ordenado de pjsua. Cada pipe de comandos termina esperando la bandera
+# PJ_QUIT y envía 'q': pjsua cuelga y se DES-REGISTRA por la SA IPsec, y el
+# P-CSCF borra sus SAs. Con `kill -9` directo el registro y las SAs quedaban
+# vivas hasta expirar; al relanzar el UE con los mismos puertos el P-CSCF
+# acumulaba SAs salientes al mismo destino y ~1 de cada 2 veces cifraba el
+# 200 OK del REGISTER con una SA vieja: el UE lo descartaba, retransmitía y
+# recibía un 401 nuevo (fallo intermitente del E2E de la UI).
+PJ_QUIT = "/tmp/pj_quit"
+PJ_QUIT_TAIL = (f"until [ -f {PJ_QUIT} ]; do sleep 0.3; done; "
+                "echo q; sleep 2")
+
+
+# Ningún literal "pjsua" en este comando: `pkill -f` mataría al propio shell
+# de kill_sip (su línea de órdenes lo contendría) antes de borrar la bandera.
+# pjsua vivo (no zombi): el PID 1 del softphone es `sleep` y no recoge a los
+# hijos terminados, así que pgrep también contaría los <defunct>.
+PJ_ALIVE = ("ps -eo stat=,comm= | "
+            "awk '$1 !~ /^Z/ && $2 ~ /^[p]jsua$/ {f=1} END {exit !f}'")
+
+
+def kill_sip(wait_s=10):
+    """Pide a pjsua que salga con 'q' (des-registro) y solo después fuerza."""
+    sh(SOFTPHONE,
+       f"touch {PJ_QUIT}; i=0; "
+       f"while [ $i -lt {wait_s * 2} ] && {PJ_ALIVE}; "
+       "do sleep 0.5; i=$((i+1)); done; "
+       f"rm -f {PJ_QUIT}; pkill -9 -f '[p]jsua'; true",
+       timeout=wait_s + 10)
 
 
 # ---------- helpers VMS ----------
@@ -410,9 +454,10 @@ def vms_call(ue="1", mailbox=VM_MAILBOX, log="pjV.log", say_ms=None):
     """Prueba E2E de buzón: registra el UE y llama a <mailbox>@dominio con audio
     real (tono). Devuelve (llamada_confirmada, mensaje_guardado, antes, después).
 
-    `say_ms` (duración del wav web, en ms) recorta el tiempo de grabación:
-    con el tono fijo se graban ~14 s; con un mensaje web se cuelga dur+6 s
-    (los prompts `vm-*` consumen ~4 s antes de empezar a grabar)."""
+    El mensaje se deja vía el IVR (VM_IVR) y se cuenta en <mailbox>; 0100003
+    ya no graba (solo escucha). `say_ms` (duración del wav web, en ms) ajusta
+    la llamada: tono fijo 44 s (~12 s grabados), web = padding + duración + 3 s."""
+    dial = VM_IVR if mailbox == VM_MAILBOX else mailbox
     before = vms_count(mailbox)
     kill_sip()
     # El mensaje web vive en /tmp/web_msg.wav (no toca el tono left_msg.wav),
@@ -422,11 +467,11 @@ def vms_call(ue="1", mailbox=VM_MAILBOX, log="pjV.log", say_ms=None):
         ensure_tone()
     # s hablando antes de colgar: determinista 18; web = padding(≈10s de prompts)
     # + duración + holgura
-    talk = round(say_ms / 1000) + PROMPT_PAD_S + 3 if say_ms else 18
+    talk = round(say_ms / 1000) + PROMPT_PAD_S + 3 if say_ms else 44
     launcher = (f"rm -f /tmp/{log}; "
                 f"( until grep -aq 'Response msg 200/REGISTER' /tmp/{log} "
                 f"2>/dev/null; do sleep 0.2; done; echo m; sleep 0.7; "
-                f"echo 'sip:{mailbox}@{DOMAIN}'; sleep {talk}; echo h; sleep 4 ) | "
+                f"echo 'sip:{dial}@{DOMAIN}'; sleep {talk}; echo h; {PJ_QUIT_TAIL} ) | "
                 f"{ue_command(ue, '--play-file', play, '--auto-play')} "
                 f"> /tmp/{log} 2>&1 &")
     sh(SOFTPHONE, f"rm -f /tmp/{log}; {launcher}")
@@ -435,11 +480,24 @@ def vms_call(ue="1", mailbox=VM_MAILBOX, log="pjV.log", say_ms=None):
     # que la app guarde el mensaje en la bandeja.
     after = before
     t0 = time.time()
-    while after == before and time.time() - t0 < 60:
+    while after == before and time.time() - t0 < talk + 30:
         time.sleep(3)
         after = vms_count(mailbox)
+    # El archivo aparece al EMPEZAR a grabar (solo cabecera WAV): se espera a
+    # que FreeSWITCH lo cierre con audio (>16 KB = >1 s a 8 kHz/16 bit), como
+    # test_maqueta.sh; si no, se colgaría a mitad de la grabación.
+    size = 0
+    while after > before and size <= 16000 and time.time() - t0 < talk + 40:
+        rc, out = sh(FREESWITCH, f"stat -c %s $(ls -t {VMS_DIR}/{mailbox}/INBOX/"
+                                 "msg*.wav | head -1) 2>/dev/null")
+        try:
+            size = int(out.strip() or 0)
+        except ValueError:
+            size = 0
+        if size <= 16000:
+            time.sleep(2)
     kill_sip()
-    return confirmed, after > before, before, after
+    return confirmed, after > before and size > 16000, before, after
 
 
 def load_config():
@@ -524,6 +582,18 @@ INSERT IGNORE INTO vas.subscriber_pin (msisdn, pin) VALUES
     return True
 
 
+_pin_schema_ok = False
+
+
+def pin_schema_ready():
+    """Migra el esquema una sola vez, en el primer uso: al arrancar la UI, MySQL
+    puede no estar listo aún y la migración de ensure_pin_schema() fallar."""
+    global _pin_schema_ok
+    if not _pin_schema_ok:
+        _pin_schema_ok = ensure_pin_schema()
+    return _pin_schema_ok
+
+
 def pin_auth(caller, pin):
     """True si <pin> coincide con el hash de vas.subscriber_pin del MSISDN.
     Tras PIN_MAX_FAILS fallos en PIN_LOCK_S s el buzón queda bloqueado ese tiempo.
@@ -533,6 +603,7 @@ def pin_auth(caller, pin):
     if len(fails) >= PIN_MAX_FAILS:
         _pin_fails[caller] = fails
         return None  # bloqueado
+    pin_schema_ready()
     rc, out = sh(MYSQL, f"mysql -u root -N -e \"SELECT pin_hash FROM vas.subscriber_pin WHERE msisdn='{caller}'\"")
     ok = rc == 0 and pin_verify(pin, out.strip())
     _pin_fails[caller] = [] if ok else fails + [now]
@@ -680,7 +751,7 @@ def api_test():
     deadline = time.time() + 12
     while True:
         time.sleep(2)
-        astdout = get_container(FREESWITCH).logs(since=int(before)).decode(errors="replace")
+        astdout = service_logs(FREESWITCH, int(before))
         pcout = get_container(PCSCF).logs(since=int(before)).decode(errors="replace")
         if ("ivr_bienvenida.wav" in astdout and
                 "RTPEngine engaged for Application Server" in pcout) or time.time() > deadline:
@@ -694,8 +765,8 @@ def api_test():
 
     # 6. VMS: el UE1 deja un mensaje de voz en el buzón (iFC nuevo -> 0100003)
     vms_conf, vms_saved, vms_before, vms_after = vms_call("1", VM_MAILBOX)
-    results.append(result(vms_conf, "VMS: llamada UE1 -> buzón (CONFIRMED)",
-                          f"{VM_MAILBOX}@{DOMAIN} vía iFC"))
+    results.append(result(vms_conf, f"VMS: llamada UE1 -> IVR {VM_IVR} (CONFIRMED)",
+                          f"{VM_IVR}@{DOMAIN} vía iFC; graba en el buzón {VM_MAILBOX}"))
     results.append(result(vms_saved, "VMS: mensaje grabado en INBOX",
                           f"mensajes msg*.wav: {vms_before} -> {vms_after}"))
     kill_sip()
@@ -844,7 +915,7 @@ def api_vms():
         mp = vms_messages(mb)
         mailboxes.append({"mailbox": mb, "messages": cnt,
                           "last": mp[0]["name"] if mp else None, "list": mp})
-    for mb in ("0010100001", "0010100002"):
+    for mb in sorted({"0010100001", "0010100002"} | fs_mailbox_ids()):
         cnt = vm2_count(mb)
         mailboxes.append({"mailbox": mb, "messages": cnt,
                           "last": None, "list": []})
@@ -925,6 +996,294 @@ def api_vms_audio():
                     "lines": lines[-10:]})
 
 
+# ---------- Registro de terminales (softphone + buzón) ----------
+# Un terminal es un abonado IMS con buzón mod_voicemail propio:
+#   1. PyHSS (SQLite): auc (Ki/OPc) + subscriber + ims_subscriber con la iFC de
+#      la maqueta. Con NON3GPP_DIGEST=1 la Ki es la contraseña SIP Digest del
+#      softphone (usuario <msisdn>@<dominio>).
+#   2. BD de buzones: fila en vas.mailbox. FreeSWITCH la lee en cada réplica
+#      (scripts/directorio.lua): sin XML por buzón ni reloadxml.
+#   3. MySQL: PIN de recuperación del buzón (0100004) como hash PBKDF2 (QA-12).
+# La numeración la fija el dialplan del depósito: ^00101[0-9]{5}$.
+TERM_RE = re.compile(r"00101\d{5}")
+TERM_IMSI_PREFIX = "0010177000"        # + 5 últimos dígitos del MSISDN = IMSI de 15
+TERM_OPC = "61f0f589e23b2bd9c35fe9f2d09db0c1"
+TERM_RESERVED = {"0010100001", "0010100002"}    # UE1/UE2 de las pruebas E2E
+FS_DIR_ETC = "/etc/freeswitch/directory/ims"
+FS_DIR_MNT = "/mnt/freeswitch/conf/directory/ims"
+TERMINALS_FILE = os.path.join(CONFIG_DIR, "terminals.json")
+EXT_ADVERTISE_IP = os.environ.get("EXT_ADVERTISE_IP", "")
+NAME_RE = re.compile(r"[^\w .,()-]", re.UNICODE)
+
+
+def load_terminals():
+    try:
+        with open(TERMINALS_FILE) as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_terminals(data):
+    os.makedirs(CONFIG_DIR, mode=0o755, exist_ok=True)
+    try:
+        with open(TERMINALS_FILE, "w") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+        return True
+    except OSError:
+        return False
+
+
+def hss_subscribers():
+    """{msisdn: imsi} de ims_subscriber (sin los abonados de carga 00101880NN)."""
+    rc, out = sh(PYHSS_HSS, """python3 -c "
+import sqlite3
+c = sqlite3.connect('/var/lib/pyhss/hss.db')
+for m, i in c.execute('SELECT msisdn, imsi FROM ims_subscriber'): print(m, i)
+" """)
+    subs = {}
+    if rc == 0:
+        for line in out.splitlines():
+            p = line.split()
+            if len(p) == 2 and p[0].isdigit() and not p[0].startswith("00101880"):
+                subs[p[0]] = p[1]
+    return subs
+
+
+# BD de buzones (vas.mailbox): fuente de verdad de qué buzones existen. La lee
+# FreeSWITCH (scripts/directorio.lua) en cada réplica; aquí se escribe. Mismo
+# esquema que mysql/buzones.sql (que además crea el usuario de FreeSWITCH).
+MAILBOX_DDL = ("CREATE TABLE IF NOT EXISTS vas.mailbox ("
+               "msisdn VARCHAR(20) NOT NULL PRIMARY KEY, nombre VARCHAR(40) NOT NULL DEFAULT '', "
+               "estado ENUM('activo','suspendido') NOT NULL DEFAULT 'activo', "
+               "plan VARCHAR(16) NOT NULL DEFAULT 'basico', cuota_seg INT NOT NULL DEFAULT 600, "
+               "idioma CHAR(5) NOT NULL DEFAULT 'es', creado DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "
+               "actualizado DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP"
+               ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4")
+_mailbox_schema_ok = False
+
+
+def mailbox_schema_ready():
+    """Crea vas.mailbox si falta y migra una vez los buzones del esquema anterior
+    (un XML por buzón en directory/ims y nombres en terminals.json)."""
+    global _mailbox_schema_ok
+    if _mailbox_schema_ok:
+        return True
+    rc, _ = sh(MYSQL, f"mysql -u root -e \"CREATE DATABASE IF NOT EXISTS vas; {MAILBOX_DDL}; "
+                      f"INSERT IGNORE INTO vas.mailbox (msisdn, nombre) VALUES "
+                      f"('0010100001','UE1 pruebas E2E'),('0010100002','UE2 pruebas E2E')\"")
+    if rc != 0:
+        return False
+    rc, out = sh(FREESWITCH, f"ls {FS_DIR_ETC} {FS_DIR_MNT} 2>/dev/null")
+    legacy = {n[:-4] for n in out.split() if n.endswith(".xml")} if rc == 0 else set()
+    names = load_terminals()
+    ids = sorted(m for m in legacy | set(names) if TERM_RE.fullmatch(m))
+    if ids:
+        vals = ",".join(f"('{m}','{NAME_RE.sub('', str(names.get(m, {}).get('nombre', '')))[:40]}')"
+                        for m in ids)
+        sh(MYSQL, f"mysql -u root -e \"INSERT IGNORE INTO vas.mailbox (msisdn, nombre) VALUES {vals}\"")
+    _mailbox_schema_ok = True
+    return True
+
+
+def mailboxes():
+    """{msisdn: {nombre, estado, creado}} de vas.mailbox."""
+    mailbox_schema_ready()
+    rc, out = sh(MYSQL, "mysql -u root -N -B -e \"SELECT msisdn, estado, "
+                        "DATE_FORMAT(creado, '%Y-%m-%d %H:%i'), nombre FROM vas.mailbox\"")
+    boxes = {}
+    for line in out.splitlines() if rc == 0 else []:
+        p = line.split("\t")
+        if len(p) >= 3 and TERM_RE.fullmatch(p[0]):
+            boxes[p[0]] = {"estado": p[1], "creado": p[2], "nombre": p[3] if len(p) > 3 else ""}
+    return boxes
+
+
+def fs_mailbox_ids():
+    return set(mailboxes())
+
+
+def fs_all(cmd):
+    """Ejecuta <cmd> en TODAS las réplicas de FreeSWITCH (p. ej. vaciar la caché
+    del directorio). Devuelve cuántas réplicas lo ejecutaron."""
+    try:
+        if SWARM_MODE:
+            cts = container_client(FREESWITCH).containers.list(
+                filters={"label": f"com.docker.swarm.service.name={FREESWITCH}"})
+        else:
+            cts = [get_container(FREESWITCH)]
+    except Exception:  # noqa: BLE001
+        return 0
+    done = 0
+    for c in cts:
+        try:
+            c.exec_run(["sh", "-c", cmd])
+            done += 1
+        except Exception:  # noqa: BLE001
+            pass
+    return done
+
+
+def pin_msisdns():
+    rc, out = sh(MYSQL, "mysql -u root -N -e \"SELECT msisdn FROM vas.subscriber_pin WHERE pin_hash IS NOT NULL\"")
+    return {ln.strip() for ln in out.splitlines() if ln.strip().isdigit()}
+
+
+def hss_upsert(imsi, msisdn, ki):
+    """UPSERT del abonado (mismo esquema que /api/config/provision). Valores ya
+    validados como dígitos/hex, por eso se interpolan en el script."""
+    return sh(PYHSS_HSS, f"""python3 <<'PYEOF'
+import sqlite3
+c = sqlite3.connect('/var/lib/pyhss/hss.db')
+imsi, msisdn, ki, opc, dom = '{imsi}', '{msisdn}', '{ki}', '{TERM_OPC}', '{DOMAIN}'
+c.execute("INSERT OR IGNORE INTO apn (apn, ip_version, apn_ambr_dl, apn_ambr_ul, charging_characteristics) VALUES ('internet', 0, 999999, 999999, '0800')")
+apn_id = c.execute("SELECT apn_id FROM apn WHERE apn='internet'").fetchone()[0]
+c.execute("DELETE FROM ims_subscriber WHERE imsi=? OR msisdn=?", (imsi, msisdn))
+c.execute("DELETE FROM subscriber WHERE imsi=? OR msisdn=?", (imsi, msisdn))
+c.execute("DELETE FROM auc WHERE imsi=?", (imsi,))
+c.execute("INSERT INTO auc (ki, opc, amf, sqn, imsi, algo) VALUES (?, ?, '8000', 7091, ?, '3')", (ki, opc, imsi))
+auc_id = c.execute("SELECT auc_id FROM auc WHERE imsi=?", (imsi,)).fetchone()[0]
+c.execute("INSERT INTO subscriber (imsi, enabled, auc_id, default_apn, apn_list, msisdn) VALUES (?, 1, ?, ?, 'internet', ?)", (imsi, auc_id, apn_id, msisdn))
+c.execute("INSERT INTO ims_subscriber (imsi,msisdn,msisdn_list,ifc_path,scscf,scscf_realm) VALUES (?,?,?,?,?,?)", (imsi, msisdn, msisdn, 'maqueta_ifc.xml', 'sip:scscf.' + dom, dom))
+c.commit()
+print('OK')
+PYEOF
+""")
+
+
+def hss_delete(msisdn):
+    return sh(PYHSS_HSS, f"""python3 <<'PYEOF'
+import sqlite3
+c = sqlite3.connect('/var/lib/pyhss/hss.db')
+m = '{msisdn}'
+imsis = [r[0] for r in c.execute("SELECT imsi FROM ims_subscriber WHERE msisdn=?", (m,))]
+c.execute("DELETE FROM ims_subscriber WHERE msisdn=?", (m,))
+for i in imsis:
+    c.execute("DELETE FROM subscriber WHERE imsi=?", (i,))
+    c.execute("DELETE FROM auc WHERE imsi=?", (i,))
+c.commit()
+print('OK', len(imsis))
+PYEOF
+""")
+
+
+def fs_flush(msisdn):
+    """Vacía la caché de directorio del buzón en todas las réplicas (cacheable 60 s)."""
+    return fs_all(f"fs_cli -x 'xml_flush_cache id {msisdn} {VM2_DOMAIN}'")
+
+
+def fs_mailbox_add(msisdn, nombre=""):
+    """Alta (o reactivación) del buzón en vas.mailbox: vale al instante en todas
+    las réplicas de FreeSWITCH, sin XML ni reloadxml."""
+    if not mailbox_schema_ready():
+        return 1, "BD de buzones no disponible"
+    rc, out = sh(MYSQL, f"mysql -u root -e \"INSERT INTO vas.mailbox (msisdn, nombre) "
+                        f"VALUES ('{msisdn}', '{nombre}') "
+                        f"ON DUPLICATE KEY UPDATE nombre=VALUES(nombre), estado='activo'\"")
+    fs_flush(msisdn)
+    return rc, out
+
+
+def fs_mailbox_del(msisdn, purge_messages):
+    rc, out = sh(MYSQL, f"mysql -u root -e \"DELETE FROM vas.mailbox WHERE msisdn='{msisdn}'\"")
+    if purge_messages:
+        # Índice compartido de mod_voicemail (si está en MySQL) y audios del volumen.
+        sh(MYSQL, f"mysql -u root -e \"DELETE FROM freeswitch.voicemail_msgs WHERE username='{msisdn}'\"")
+        sh(FREESWITCH, f"rm -rf {VM2_BASE}/{VM2_DOMAIN}/{msisdn}")
+    fs_flush(msisdn)
+    return rc, out
+
+
+def pin_set(msisdn, pin):
+    pin_schema_ready()
+    return sh(MYSQL, f"mysql -u root -e \"INSERT INTO vas.subscriber_pin (msisdn, pin, pin_hash) "
+                     f"VALUES ('{msisdn}', '', '{pin_hash(pin)}') "
+                     f"ON DUPLICATE KEY UPDATE pin='', pin_hash=VALUES(pin_hash)\"")
+
+
+def softphone_params(msisdn, ki=None):
+    p = {"servidor": EXT_ADVERTISE_IP or PCSCF_IP, "puerto": 5060, "transporte": "TCP",
+         "dominio": DOMAIN, "usuario": msisdn, "usuario_auth": f"{msisdn}@{DOMAIN}",
+         "buzon": "0100004 (pide el PIN)", "ivr": "0100002"}
+    if ki:
+        p["contrasena"] = ki
+    return p
+
+
+@app.get("/api/terminals")
+def api_terminals():
+    """Terminales: abonados IMS (PyHSS) + buzón (BD de buzones vas.mailbox) + PIN.
+    Nunca devuelve la Ki ni el PIN."""
+    subs, boxes, pins = hss_subscribers(), mailboxes(), pin_msisdns()
+    rows = []
+    for m in sorted(set(subs) | set(boxes)):
+        b = boxes.get(m, {})
+        rows.append({"msisdn": m, "imsi": subs.get(m), "nombre": b.get("nombre", ""),
+                     "creado": b.get("creado"), "estado": b.get("estado"), "hss": m in subs,
+                     "buzon": m in boxes, "pin": m in pins, "mensajes": vm2_count(m) if m in boxes else 0,
+                     "protegido": m in TERM_RESERVED})
+    return jsonify({"terminales": rows, "softphone": softphone_params("<msisdn>"),
+                    "rango": "00101XXXXX (10 dígitos)"})
+
+
+@app.post("/api/terminals")
+def api_terminals_add():
+    """Alta de un terminal: abonado IMS + buzón + PIN. Si el MSISDN ya existe en el
+    HSS se conserva su clave (solo se crea/actualiza buzón y PIN), salvo que se
+    pida `nueva_clave`, que regenera la Ki (el softphone deberá reconfigurarse)."""
+    body = request.get_json(force=True, silent=True) or {}
+    msisdn = str(body.get("msisdn", "")).strip()
+    pin = str(body.get("pin", "")).strip()
+    nombre = NAME_RE.sub("", str(body.get("nombre", "")))[:40].strip()
+    nueva_clave = bool(body.get("nueva_clave"))
+    if not TERM_RE.fullmatch(msisdn):
+        return jsonify({"ok": False, "error": "El número debe tener 10 dígitos y empezar por 00101 (00101XXXXX)."}), 400
+    if not re.fullmatch(r"\d{4}", pin):
+        return jsonify({"ok": False, "error": "El PIN del buzón debe tener 4 dígitos."}), 400
+    if msisdn in TERM_RESERVED and nueva_clave:
+        return jsonify({"ok": False, "error": f"{msisdn} es un UE de las pruebas E2E: no se cambia su clave."}), 409
+    subs = hss_subscribers()
+    steps, ki = [], None
+    if msisdn not in subs or nueva_clave:
+        ki = secrets.token_hex(16)
+        imsi = subs.get(msisdn) or TERM_IMSI_PREFIX + msisdn[-5:]
+        rc, out = hss_upsert(imsi, msisdn, ki)
+        steps.append({"paso": "Abonado IMS en el HSS (auc + subscriber + ims_subscriber, iFC)",
+                      "ok": rc == 0 and "OK" in out, "detalle": f"IMSI {imsi}" if rc == 0 else out[-200:]})
+    else:
+        steps.append({"paso": "Abonado IMS en el HSS", "ok": True,
+                      "detalle": f"ya existía (IMSI {subs[msisdn]}): se conserva su clave"})
+    rc, out = fs_mailbox_add(msisdn, nombre)
+    steps.append({"paso": "Buzón en la BD de buzones (vas.mailbox, activo en todas las réplicas)",
+                  "ok": rc == 0, "detalle": "guardado" if rc == 0 else out.strip()[-200:]})
+    rc, out = pin_set(msisdn, pin)
+    steps.append({"paso": "PIN del buzón en MySQL (hash PBKDF2)", "ok": rc == 0,
+                  "detalle": "guardado" if rc == 0 else out[-200:]})
+    ok = all(s["ok"] for s in steps)
+    return jsonify({"ok": ok, "msisdn": msisdn, "pasos": steps,
+                    "softphone": softphone_params(msisdn, ki)}), (200 if ok else 500)
+
+
+@app.delete("/api/terminals/<msisdn>")
+def api_terminals_delete(msisdn):
+    if not TERM_RE.fullmatch(msisdn):
+        return jsonify({"ok": False, "error": "número inválido"}), 400
+    if msisdn in TERM_RESERVED:
+        return jsonify({"ok": False, "error": f"{msisdn} lo usan las pruebas E2E: no se elimina."}), 409
+    steps = []
+    rc, out = hss_delete(msisdn)
+    steps.append({"paso": "Abonado IMS (HSS)", "ok": rc == 0 and "OK" in out, "detalle": out.strip()[-120:]})
+    rc, out = fs_mailbox_del(msisdn, purge_messages=True)
+    steps.append({"paso": "Buzón y mensajes (BD de buzones y almacenamiento)", "ok": rc == 0, "detalle": out.strip()[-120:]})
+    rc, out = sh(MYSQL, f"mysql -u root -e \"DELETE FROM vas.subscriber_pin WHERE msisdn='{msisdn}'\"")
+    steps.append({"paso": "PIN (MySQL)", "ok": rc == 0, "detalle": "borrado" if rc == 0 else out[-120:]})
+    names = load_terminals()
+    names.pop(msisdn, None)
+    save_terminals(names)
+    return jsonify({"ok": all(s["ok"] for s in steps), "pasos": steps})
+
+
 @app.get("/api/logs")
 def api_logs():
     name = request.args.get("name", PCSCF)
@@ -937,6 +1296,8 @@ def api_logs():
 
 
 if __name__ == "__main__":
-    # Migra los PIN en claro a hash antes de aceptar peticiones (QA-12).
-    ensure_pin_schema()
+    # Migra los PIN en claro a hash antes de aceptar peticiones (QA-12); si
+    # MySQL aún no responde, se reintenta en el primer uso (pin_schema_ready).
+    pin_schema_ready()
+    mailbox_schema_ready()
     app.run(host="0.0.0.0", port=8888, debug=False)

@@ -42,6 +42,9 @@
   </settings>
   <profiles>
     <profile name="default">
+      <!-- Índice de mensajes en la BD de buzones (MySQL) compartido por todas las
+           réplicas; vacío = SQLite local. Lo fija init.sh desde el secreto. -->
+      <param name="odbc-dsn" value="$${vm_db_dsn}"/>
       <param name="storage-dir" value="/var/lib/freeswitch/storage/voicemail/default"/>
       <param name="callback-dialplan" value="XML"/>
       <param name="callback-context" value="default"/>

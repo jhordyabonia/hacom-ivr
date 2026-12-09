@@ -2,6 +2,8 @@
 
 Estado: **LISTO** · rama `feature/feat-02` · E2E **22/22** · verificación 3GPP **27/27**.
 
+> **Actualización 2026-12-09:** el buzón ya no depende de una instancia. AS-Front fija el dueño (`X-Mailbox-Owner`, desde `P-Served-User` / `P-Asserted-Identity`) y reparte entre un pool de FreeSWITCH. Los buzones existen en `vas.mailbox` (directorio dinámico `directorio.lua`, sin XML por buzón) y el índice de `mod_voicemail` vive en MySQL, compartido por las réplicas. E2E local 22/22 con este esquema. Detalle en `06_arquitectura/CAMBIOS_ARQUITECTURA_ESCALABLE.md`.
+
 ## 1. Definición de hecho (de `results/features_a_agregar_maqueta.md`)
 
 | Criterio | Evidencia (E2E `scripts/test_maqueta.sh`, PASO 6b) |

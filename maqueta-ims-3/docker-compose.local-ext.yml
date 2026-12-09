@@ -1,0 +1,52 @@
+# docker-compose.local-ext.yml — maqueta local con acceso de softphones de la LAN
+# (Linphone en Android en la misma wifi, sin VPN). Igual que en DEV Swarm:
+#   - P-CSCF: socket externo anunciado con la IP del PC (EXT_ADVERTISE_IP),
+#     5060 UDP/TCP publicados en el host.
+#   - RTPEngine: interfaz "ext" con pool 30000-30099 publicado en el host
+#     (fuera del rango efímero de Linux, 32768-60999, que usan otras apps).
+#   - S-CSCF: perfil no-3GPP (SIP Digest, TS 33.203 Anexo N) para softphones.
+#   - UI en :8091 (el 8090 del host puede estar ocupado).
+# Uso:
+#   EXT_ADVERTISE_IP=<ip_del_pc_en_la_lan> docker compose \
+#     -f docker-compose.yml -f docker-compose.local-ext.yml up -d --build
+services:
+  pcscf:
+    environment:
+      - EXT_ADVERTISE_IP=${EXT_ADVERTISE_IP:?EXT_ADVERTISE_IP = IP del PC en la LAN}
+    networks:
+      default:
+        ipv4_address: ${PCSCF_IP}
+      ext:
+        ipv4_address: 172.34.0.8
+        gw_priority: 10
+    ports:
+      - "5060:5060/udp"
+      - "5060:5060/tcp"
+  rtpengine:
+    environment:
+      - EXT_ADVERTISE_IP=${EXT_ADVERTISE_IP}
+      - RTP_EXT_PORT_MIN=30000
+      - RTP_EXT_PORT_MAX=30099
+    networks:
+      default:
+        ipv4_address: ${RTPENGINE_IP}
+      ext:
+        ipv4_address: 172.34.0.11
+        gw_priority: 10
+    ports:
+      - "30000-30099:30000-30099/udp"
+  scscf:
+    environment:
+      - NON3GPP_DIGEST=1
+  ui:
+    environment:
+      - EXT_ADVERTISE_IP=${EXT_ADVERTISE_IP}
+    ports: !override
+      - "8091:8888/tcp"
+
+networks:
+  ext:
+    name: mims3_ext
+    ipam:
+      config:
+        - subnet: 172.34.0.0/24

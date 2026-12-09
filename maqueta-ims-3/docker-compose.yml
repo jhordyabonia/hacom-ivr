@@ -263,6 +263,12 @@ services:
     build: ./freeswitch
     image: mims3_freeswitch
     container_name: mims3_freeswitch
+    # init.sh desde el bind-mount (igual que en Swarm): un cambio del repo se
+    # aplica reiniciando el contenedor, sin reconstruir la imagen.
+    entrypoint: ["/bin/sh", "/mnt/freeswitch/init.sh"]
+    # Con TTY la consola sale por línea (sin búfer): los checks E2E leen
+    # `docker logs` al momento (igual que en docker-compose.swarm.yml).
+    tty: true
     env_file: .env
     dns: ${DNS_IP}
     volumes:
@@ -274,6 +280,9 @@ services:
       - fs_voicemail:/var/lib/freeswitch/storage/voicemail
       - fs_db:/var/lib/freeswitch/db
       - /etc/localtime:/etc/localtime:ro
+      # BD de buzones: contraseña del usuario MySQL "freeswitch" (la crea
+      # scripts/aplicar_bd_buzones.sh). Sin ella, índice local SQLite.
+      - ./.secrets:/run/secrets:ro
     depends_on:
       - dns
       - scscf

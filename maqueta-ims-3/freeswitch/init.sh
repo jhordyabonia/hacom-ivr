@@ -25,6 +25,25 @@ if [ "${SWARM_MODE:-0}" = "1" ]; then
 	sed -i "s|<include>|<include>\n  <X-PRE-PROCESS cmd=\"set\" data=\"local_ip_v4=$OVERLAY_IP\"/>|" /etc/freeswitch/vars.xml
 fi
 
+# 2d. BD de buzones (MySQL, mod_mariadb): índice de mod_voicemail compartido
+#     por todas las réplicas de FreeSWITCH y directorio dinámico (directorio.lua
+#     lee vas.mailbox). La contraseña llega como secreto (/run/secrets/fs_db_pass);
+#     sin secreto, vm_db_dsn queda vacío y mod_voicemail usa su SQLite local.
+DB_HOST="${MYSQL_HOST:-$MYSQL_IP}"
+VM_DB_DSN=""
+if [ -s /run/secrets/fs_db_pass ] && [ -n "$DB_HOST" ]; then
+	VM_DB_DSN="mariadb://Server=$DB_HOST;Port=3306;Database=freeswitch;Uid=freeswitch;Pwd=$(tr -d '\n' < /run/secrets/fs_db_pass);"
+	echo "FreeSWITCH: BD de buzones en $DB_HOST (directorio e índice compartidos)"
+else
+	echo "FreeSWITCH: sin secreto fs_db_pass, índice de buzones local (SQLite)" >&2
+fi
+sed -i "s|<include>|<include>\n  <X-PRE-PROCESS cmd=\"set\" data=\"vm_db_dsn=$VM_DB_DSN\"/>|" /etc/freeswitch/vars.xml
+sed -i 's|<modules>|<modules>\n    <load module="mod_mariadb"/>|' /etc/freeswitch/autoload_configs/modules.conf.xml
+
+# 2e. Control de sobrecarga: con el tope alcanzado FreeSWITCH responde 503 y
+#     AS-Front reintenta en otra réplica (failover del dispatcher).
+sed -i -E "s|(name=\"max-sessions\" value=)\"[0-9]+\"|\1\"${FS_MAX_SESSIONS:-1000}\"|; s|(name=\"sessions-per-second\" value=)\"[0-9]+\"|\1\"${FS_SPS:-30}\"|" /etc/freeswitch/autoload_configs/switch.conf.xml
+
 # 2c. Diálogos/suscripciones SIP de una ejecución anterior (MWI de UEs que ya
 #     no existen): el AS arranca sin estado; los UEs vigentes vuelven a suscribirse.
 rm -f /var/lib/freeswitch/db/sofia_reg_*.db

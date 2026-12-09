@@ -50,6 +50,12 @@ if [[ "${SWARM_MODE:-0}" == "1" ]]; then
 		PCSCF_EXT_IP="$(ip -o -4 addr show dev "$EXT_DEV" scope global | awk 'NR == 1 {split($4, a, "/"); print a[1]}')"
 		[[ -n "$PCSCF_EXT_IP" ]] || { echo "No se pudo determinar la IP externa de P-CSCF" >&2; exit 1; }
 	fi
+elif [[ -n "$EXT_ADVERTISE_IP" ]]; then
+	# Local (docker-compose.local-ext.yml): la red "ext" lleva la ruta por
+	# defecto y el 5060 publicado en el host entra por ella.
+	EXT_DEV="$(ip route show default | awk 'NR == 1 {print $5}')"
+	PCSCF_EXT_IP="$(ip -o -4 addr show dev "$EXT_DEV" scope global | awk 'NR == 1 {split($4, a, "/"); print a[1]}')"
+	[[ -n "$PCSCF_EXT_IP" && "$PCSCF_EXT_IP" != "$PCSCF_IP" ]] || { echo "Sin red externa para P-CSCF ($PCSCF_EXT_IP)" >&2; exit 1; }
 fi
 
 mkdir -p /etc/kamailio_pcscf

@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Recorrido de la maqueta IMS</title>
+<meta name="claude:search" content="Página explicativa del recorrido de una llamada en una maqueta IMS con un pool de FreeSWITCH. Un diagrama separa el plano de control SIP del plano de usuario RTP, marca la frontera entre el core del operador y el servicio, y numera los pasos desde el registro del teléfono hasta el menú del IVR. Debajo, una ficha por componente con su analogía y un ejemplo. Estilo de lámina técnica sobre fondo azul profundo.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@300;400;600;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: material para exponer a equipo y dirección, claro y sobrio
+   IDEA lámina de atlas técnico: dos franjas, control arriba y voz abajo
+   PICTURE diagrama del recorrido con pasos numerados y la voz circulando
+   COLOUR fondo mar profundo #0a2540, blanco, cielo #8fd3ff (control), rosa señal #ff5c8a (voz)
+   TYPE Hanken Grotesk 300 grande para títulos, Hanken Grotesk para texto
+   LAYOUT título arriba, diagrama a todo el ancho, pasos y fichas en columnas debajo */
+:root{color-scheme:dark;--bg:#0a2540;--ink:#ffffff;--mut:#b9c9db;--sky:#8fd3ff;--pink:#ff5c8a;--line:#24476b;--card:#0f2f52}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Hanken Grotesk",system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(28px,4vw,56px) max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font-weight:300;font-size:clamp(32px,4.4vw,52px);line-height:1.05;letter-spacing:-.02em;margin:0 0 12px;text-wrap:balance}
+h2{font-weight:600;font-size:24px;line-height:1.2;margin:0 0 18px;letter-spacing:-.01em}
+.lead{color:var(--mut);max-width:70ch;margin:0 0 24px;font-size:17px}
+.key{display:flex;flex-wrap:wrap;gap:8px 24px;margin:0 0 14px;font-size:15px;color:var(--mut)}
+.key span::before{content:"";display:inline-block;width:26px;height:0;border-top:3px solid var(--sky);vertical-align:middle;margin-right:8px}
+.key span.m::before{border-top:3px dashed var(--pink)}
+.scroll{overflow-x:auto}
+figure{margin:0}
+.dia{display:block;width:100%;min-width:760px;height:auto}
+.dia text{fill:var(--ink);font:14px "Hanken Grotesk",sans-serif}
+.dia .t{font-weight:700;font-size:15px}
+.dia .s{fill:var(--mut);font-size:12.5px}
+.dia .lc{fill:var(--sky);font-size:12.5px}
+.dia .lm{fill:var(--pink);font-size:12.5px}
+.dia .n{fill:var(--bg);font-weight:700;font-size:13px}
+.flow{animation:run 1.2s linear infinite}
+@keyframes run{to{stroke-dashoffset:-24}}
+@media(prefers-reduced-motion:reduce){.flow{animation:none}}
+figcaption{color:var(--mut);font-size:15px;margin-top:12px;max-width:80ch}
+.two{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:clamp(24px,4vw,56px)}
+ol.steps{list-style:none;margin:0;padding:0;counter-reset:s}
+ol.steps li{counter-increment:s;position:relative;padding:0 0 16px 46px}
+ol.steps li::before{content:counter(s);position:absolute;left:0;top:0;width:30px;height:30px;border-radius:50%;background:var(--sky);color:var(--bg);font-weight:700;display:grid;place-items:center;font-size:14px}
+ol.steps li.m::before{background:var(--pink)}
+ol.steps b{display:block}
+.idea{border-left:3px solid var(--pink);padding:4px 0 4px 18px;margin-top:8px;font-size:17px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr));gap:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px 18px}
+.card h3{margin:0;font-size:17px;font-weight:700;display:flex;justify-content:space-between;gap:10px;align-items:baseline}
+.card h3 small{font-weight:400;font-size:13px;color:var(--mut);white-space:nowrap}
+.card .an{color:var(--sky);margin:2px 0 8px;font-size:15px}
+.card.m .an{color:var(--pink)}
+.card p{margin:0 0 6px;font-size:15px}
+.card .ej{color:var(--mut)}
+code{font-family:inherit;font-weight:600;color:var(--ink);white-space:nowrap}
+blockquote{margin:0;font-size:clamp(18px,2vw,21px);font-weight:300;line-height:1.5;max-width:72ch}
+.foot{color:var(--mut);font-size:13px;border-top:1px solid var(--line)}
+@media(max-width:860px){.two{grid-template-columns:minmax(0,1fr)}}
+</style>
+</head>
+<body>
+<section class="band">
+<div class="wrap">
+<h1>Una llamada al IVR recorre dos caminos: la señalización y la voz</h1>
+<p class="lead">El core (CSCF y HSS) es del operador: en la maqueta lo simulamos. Nuestro servicio empieza en AS-Front, que lee de quién es el buzón en la señalización y reparte entre varias réplicas de FreeSWITCH que comparten la BD de buzones. La voz va aparte, por RTPEngine. Ejemplo de la demo: el teléfono <code>0010100020</code> se registra y marca <code>0100002</code>.</p>
+<div class="key"><span>Plano de control · SIP y Diameter</span><span class="m">Plano de usuario · voz RTP</span></div>
+<figure>
+<div class="scroll">
+<svg class="dia" viewBox="0 0 1100 520" role="img" aria-label="Recorrido de una llamada: el teléfono se registra en el P-CSCF, el I-CSCF y el S-CSCF consultan al HSS, la llamada a 0100002 pasa por AS-Front hasta FreeSWITCH, y la voz va por un camino aparte a través de RTPEngine.">
+<defs>
+<marker id="ac" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#8fd3ff"/></marker>
+<marker id="am" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#ff5c8a"/></marker>
+</defs>
+<!-- franjas de plano -->
+<rect x="0" y="10" width="1100" height="320" rx="12" fill="#8fd3ff" fill-opacity=".07"/>
+<rect x="0" y="345" width="1100" height="165" rx="12" fill="#ff5c8a" fill-opacity=".08"/>
+<text x="20" y="38" class="lc" style="font-weight:700">PLANO DE CONTROL</text>
+<text x="20" y="500" class="lm" style="font-weight:700">PLANO DE USUARIO</text>
+
+<!-- frontera operador / nuestro servicio -->
+<g stroke="#b9c9db" stroke-opacity=".7" stroke-width="1.5" stroke-dasharray="2 5">
+<line x1="745" y1="14" x2="745" y2="52"/><line x1="745" y1="164" x2="745" y2="412"/><line x1="745" y1="448" x2="745" y2="506"/>
+</g>
+<text x="735" y="34" text-anchor="end" class="s">core del operador (simulado)</text>
+<text x="755" y="34" class="s">nuestro servicio</text>
+
+<!-- flechas de control -->
+<g stroke="#8fd3ff" stroke-width="2.5" fill="none" marker-end="url(#ac)">
+<line x1="152" y1="120" x2="196" y2="120"/>
+<line x1="342" y1="120" x2="386" y2="120"/>
+<line x1="532" y1="120" x2="576" y2="120"/>
+<line x1="722" y1="120" x2="766" y2="120"/>
+<path d="M912 120H1000V246"/>
+<line x1="460" y1="152" x2="520" y2="226"/>
+<line x1="650" y1="152" x2="590" y2="226"/>
+<line x1="926" y1="300" x2="914" y2="276"/>
+</g>
+<line x1="270" y1="152" x2="480" y2="404" stroke="#8fd3ff" stroke-width="1.5" stroke-dasharray="3 4" marker-end="url(#ac)"/>
+
+<!-- flechas de voz -->
+<g stroke="#ff5c8a" stroke-width="3" fill="none" stroke-dasharray="8 4">
+<line class="flow" x1="152" y1="440" x2="456" y2="440" marker-start="url(#am)" marker-end="url(#am)"/>
+<line class="flow" x1="606" y1="440" x2="926" y2="440" marker-start="url(#am)" marker-end="url(#am)"/>
+</g>
+
+<!-- cajas -->
+<g fill="#0f2f52" stroke="#3a6a96" stroke-width="1.5">
+<rect x="20" y="70" width="130" height="400" rx="10"/>
+<rect x="200" y="90" width="140" height="62" rx="8"/>
+<rect x="390" y="90" width="140" height="62" rx="8"/>
+<rect x="580" y="90" width="140" height="62" rx="8"/>
+<rect x="770" y="90" width="140" height="62" rx="8"/>
+<rect x="485" y="230" width="140" height="62" rx="8"/>
+<rect x="460" y="410" width="144" height="62" rx="8" stroke="#ff5c8a"/>
+<rect x="770" y="230" width="140" height="62" rx="8"/>
+<rect x="942" y="238" width="150" height="222" rx="10" stroke="#ff5c8a" stroke-opacity=".5"/>
+<rect x="936" y="244" width="150" height="222" rx="10" stroke="#ff5c8a" stroke-opacity=".7"/>
+<rect x="930" y="250" width="150" height="222" rx="10" stroke="#ff5c8a"/>
+</g>
+<text x="85" y="250" text-anchor="middle" class="t">Teléfono</text>
+<text x="85" y="270" text-anchor="middle" class="s">Linphone</text>
+<text x="85" y="288" text-anchor="middle" class="s">0010100020</text>
+<text x="270" y="118" text-anchor="middle" class="t">P-CSCF</text><text x="270" y="138" text-anchor="middle" class="s">recepción · .231</text>
+<text x="460" y="118" text-anchor="middle" class="t">I-CSCF</text><text x="460" y="138" text-anchor="middle" class="s">directorio · .231</text>
+<text x="650" y="118" text-anchor="middle" class="t">S-CSCF</text><text x="650" y="138" text-anchor="middle" class="s">jefe de control · .231</text>
+<text x="840" y="118" text-anchor="middle" class="t">AS-Front</text><text x="840" y="138" text-anchor="middle" class="s">portero · .231</text>
+<text x="555" y="258" text-anchor="middle" class="t">HSS</text><text x="555" y="278" text-anchor="middle" class="s">abonados · .232</text>
+<text x="532" y="438" text-anchor="middle" class="t">RTPEngine</text><text x="532" y="458" text-anchor="middle" class="s">pasillo de voz · .231</text>
+<text x="840" y="258" text-anchor="middle" class="t">BD de buzones</text><text x="840" y="278" text-anchor="middle" class="s">MySQL · .232</text>
+<text x="1005" y="300" text-anchor="middle" class="t">FreeSWITCH ×N</text>
+<text x="1005" y="320" text-anchor="middle" class="s">pool sin estado · .233</text>
+<text x="1005" y="350" text-anchor="middle" class="s">«Para consultar</text>
+<text x="1005" y="367" text-anchor="middle" class="s">su saldo,</text>
+<text x="1005" y="384" text-anchor="middle" class="s">marque uno…»</text>
+
+<!-- etiquetas de flechas -->
+<text x="174" y="80" text-anchor="middle" class="lc">REGISTER</text>
+<text x="174" y="96" text-anchor="middle" class="lc">INVITE</text>
+<text x="452" y="200" text-anchor="end" class="lc">Diameter Cx</text>
+<text x="668" y="200" class="lc">autentica</text>
+<text x="744" y="66" text-anchor="middle" class="lc">iFC 0100002</text>
+<text x="744" y="82" text-anchor="middle" class="lc">P-Served-User</text>
+<text x="1010" y="182" class="lc">hash del dueño</text>
+<text x="1010" y="198" class="lc">+ failover</text>
+<text x="300" y="300" class="lc">ancla la media</text>
+<text x="300" y="428" text-anchor="middle" class="lm">SRTP cifrado · 20 ms</text>
+<text x="766" y="428" text-anchor="middle" class="lm">RTP · G.711 · ~80 kbit/s</text>
+
+<!-- números de paso -->
+<g font-weight="700">
+<circle cx="174" cy="146" r="13" fill="#8fd3ff"/><text x="174" y="151" text-anchor="middle" class="n">1</text>
+<circle cx="364" cy="146" r="13" fill="#8fd3ff"/><text x="364" y="151" text-anchor="middle" class="n">2</text>
+<circle cx="554" cy="146" r="13" fill="#8fd3ff"/><text x="554" y="151" text-anchor="middle" class="n">3</text>
+<circle cx="744" cy="146" r="13" fill="#8fd3ff"/><text x="744" y="151" text-anchor="middle" class="n">4</text>
+<circle cx="1000" cy="214" r="13" fill="#8fd3ff"/><text x="1000" y="219" text-anchor="middle" class="n">5</text>
+<circle cx="770" cy="470" r="13" fill="#ff5c8a"/><text x="770" y="475" text-anchor="middle" class="n">6</text>
+</g>
+</svg>
+</div>
+<figcaption>Las flechas azules son mensajes de señalización y las rosas, paquetes de voz. Los CSCF nunca tocan el audio. La línea punteada vertical separa el core del operador de nuestro servicio. El número bajo cada caja es el servidor DEV donde corre (.231 núcleo IMS, .232 datos, .233 IVR).</figcaption>
+</figure>
+</div>
+</section>
+
+<section class="band" style="padding-top:0">
+<div class="wrap two">
+<div>
+<h2>El recorrido en seis pasos</h2>
+<ol class="steps">
+<li><b>El teléfono toca la puerta</b>Linphone envía <code>REGISTER</code> al P-CSCF, su único punto de entrada a la red.</li>
+<li><b>El directorio busca a quién le toca</b>El I-CSCF pregunta al HSS qué S-CSCF atiende al <code>0010100020</code>.</li>
+<li><b>Se comprueba la identidad</b>El S-CSCF valida la clave con el HSS y anota que el teléfono está conectado.</li>
+<li><b>Las reglas deciden el destino</b>Al marcar <code>0100002</code>, la regla iFC del S-CSCF (del operador) envía la llamada a nuestro AS-Front, con el abonado en <code>P-Served-User</code>.</li>
+<li><b>El servicio contesta</b>AS-Front lee el dueño del buzón, elige una réplica de FreeSWITCH por hash (si una cae, prueba otra) y se la entrega. FreeSWITCH consulta la BD de buzones y reproduce el menú.</li>
+<li class="m"><b>La voz va por su propio camino</b>El P-CSCF pidió a RTPEngine anclar el audio: la voz va teléfono → RTPEngine → FreeSWITCH, en paquetes cada 20 ms.</li>
+</ol>
+<p class="idea">Idea clave: si se cae o se satura el camino de la voz, la señalización sigue siendo otro camino, y al revés. Por eso se habla de dos planos.</p>
+</div>
+<div>
+<h2>Quién es quién</h2>
+<div class="cards">
+<div class="card"><h3>P-CSCF <small>.231</small></h3><p class="an">La recepción del edificio</p><p>Primer y único contacto del teléfono. Negocia la seguridad y pide a RTPEngine que ancle el audio.</p><p class="ej">Contesta el REGISTER que Linphone envía a <code>192.168.5.231:5060</code>.</p></div>
+<div class="card"><h3>I-CSCF <small>.231</small></h3><p class="an">El directorio</p><p>No atiende llamadas: averigua qué S-CSCF corresponde a cada abonado.</p><p class="ej">«¿Quién atiende al 0010100020?» → el S-CSCF.</p></div>
+<div class="card"><h3>S-CSCF <small>.231</small></h3><p class="an">El jefe de seguridad y de tráfico</p><p>Autentica, recuerda quién está conectado y aplica las reglas iFC.</p><p class="ej">0100002 → IVR. Llamada a alguien desconectado → buzón.</p></div>
+<div class="card"><h3>HSS <small>.232</small></h3><p class="an">La base de empleados con credenciales</p><p>Número, IMSI, clave secreta y perfil de servicios. Se consulta por Diameter.</p><p class="ej">La pestaña Terminales crea aquí la ficha del nuevo número.</p></div>
+<div class="card"><h3>AS-Front <small>.231</small></h3><p class="an">El portero y repartidor del área de servicios</p><p>Nuestra frontera con el operador. Lee el dueño del buzón, reparte entre las réplicas de FreeSWITCH y rechaza con 503 los picos.</p><p class="ej">Si una réplica cae, la llamada se reintenta en otra en segundos.</p></div>
+<div class="card m"><h3>FreeSWITCH ×N <small>.233</small></h3><p class="an">Varias recepcionistas automáticas idénticas</p><p>Contestan, reproducen locuciones, entienden teclas, graban y avisan de mensajes nuevos. No guardan estado propio.</p><p class="ej">Crecer es un comando: <code>docker service scale</code>.</p></div>
+<div class="card"><h3>BD de buzones <small>.232</small></h3><p class="an">El registro central de buzones</p><p>Qué buzones existen, su estado y cuota, y el índice de sus mensajes, igual para todas las réplicas.</p><p class="ej">Un alta en la pestaña Terminales vale al instante en todas.</p></div>
+<div class="card m"><h3>RTPEngine <small>.231</small></h3><p class="an">El pasillo por donde circula la voz</p><p>Une la red externa con la interna, resuelve el NAT y descifra el SRTP del móvil.</p><p class="ej">Tu voz nunca pasa por los CSCF.</p></div>
+<div class="card"><h3>MySQL, Redis, DNS <small>.232 / .231</small></h3><p class="an">Los archivadores y la guía telefónica</p><p>Estado de los CSCF, PIN con hash, caché del HSS y nombres a IP.</p><p class="ej">El PIN tecleado se compara con su hash; nunca se guarda en claro.</p></div>
+<div class="card"><h3>UI web y Swarm <small>.233 / 3 nodos</small></h3><p class="an">La sala de monitoreo y el edificio</p><p>Panel de estado, pruebas, buzones y altas. Swarm reparte los contenedores y los reinicia si caen.</p><p class="ej">En la pestaña VMS se escucha el mensaje dejado por teléfono.</p></div>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band" style="padding-top:0">
+<div class="wrap">
+<h2>Para cerrar, en 30 segundos</h2>
+<blockquote>«El teléfono toca la puerta: el P-CSCF. El I-CSCF busca quién lo atiende y el S-CSCF comprueba con el HSS que es quien dice ser. Cuando marca 0100002, el S-CSCF consulta sus reglas y envía la llamada por el AS-Front a FreeSWITCH, que contesta con el menú. Mientras tanto, la voz viaja por otro camino, a través de RTPEngine. Y desde la UI lo vemos todo en tiempo real.»</blockquote>
+</div>
+</section>
+<footer class="band foot"><div class="wrap">Maqueta IMS uVAS · entorno DEV de 3 nodos, actualizado el 9 de diciembre de 2026. La separación de planos es lógica: hoy RTPEngine y los CSCF comparten el nodo .231; en producción la media va en nodos propios.</div></footer>
+</body>
+</html>

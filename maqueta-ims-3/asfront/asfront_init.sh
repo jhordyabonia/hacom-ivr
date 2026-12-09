@@ -70,5 +70,38 @@ if [[ "${SWARM_MODE:-0}" == "1" ]]; then
 	echo "mhomed=1" >> /etc/kamailio_asfront/asfront.cfg
 fi
 
+sed -i 's|ASFRONT_MAX_CPS|'${ASFRONT_MAX_CPS:-200}'|g' /etc/kamailio_asfront/kamailio_asfront.cfg
+
+# Pool de FreeSWITCH para el dispatcher (set 1). En Swarm, una línea por réplica
+# (tasks.<servicio>): escalar es `docker service scale mims3_freeswitch=N` y el
+# refresco de abajo la incorpora sin reiniciar AS-Front. En local, FREESWITCH_IP
+# (admite varias separadas por coma).
+DS_LIST=/etc/kamailio_asfront/dispatcher.list
+FS_SERVICE="${FREESWITCH_HOST:-mims3_freeswitch}"
+fs_targets() {
+	if [[ "${SWARM_MODE:-0}" == "1" ]]; then
+		getent ahostsv4 "tasks.$FS_SERVICE" | awk '{print $1}' | sort -u
+	else
+		echo "$FREESWITCH_IP" | tr ',' '\n'
+	fi
+}
+write_ds() { fs_targets | awk 'NF {printf "1 sip:%s:5060 0 0\n", $1}' > "$1"; }
+write_ds "$DS_LIST"
+[[ -s "$DS_LIST" ]] || echo "1 sip:$FREESWITCH_IP:5060 0 0" > "$DS_LIST"
+echo "AS-Front: pool FreeSWITCH inicial: $(awk '{print $2}' "$DS_LIST" | xargs)"
+mkdir -p /run/kamailio
+if [[ "${SWARM_MODE:-0}" == "1" ]]; then
+	(
+		while sleep 10; do
+			write_ds "$DS_LIST.new"
+			if [[ -s "$DS_LIST.new" ]] && ! cmp -s "$DS_LIST.new" "$DS_LIST"; then
+				mv "$DS_LIST.new" "$DS_LIST"
+				kamcmd -s unix:/run/kamailio/kamailio_asfront_ctl dispatcher.reload >/dev/null \
+					&& echo "AS-Front: pool FreeSWITCH actualizado: $(awk '{print $2}' "$DS_LIST" | xargs)"
+			fi
+		done
+	) &
+fi
+
 rm -f /kamailio_asfront.pid
 exec kamailio -f /etc/kamailio_asfront/kamailio_asfront.cfg -P /kamailio_asfront.pid -DD -E -e $@

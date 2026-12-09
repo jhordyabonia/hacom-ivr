@@ -183,9 +183,9 @@ docker cp /tmp/left_msg_tone.wav "$SOFTPHONE":/tmp/left_msg.wav 2>/dev/null
 # QA-13: no se borra el buzón; se cuentan los mensajes previos y al final se
 # elimina solo el que deja esta prueba (los de los usuarios se conservan).
 V_PREV=$(vms_list); V_BEFORE=$(printf '%s' "$V_PREV" | grep -c . )
-# El IVR saluda (~9 s), da el menú, espera 3 s, avisa y graba tras el tono
-# (~19 s desde que contesta): la llamada dura 32 s.
-ue_run 1 pjV.log "echo m; sleep 0.7; echo 'sip:0100002@$DOMAIN'; sleep 32; echo h; sleep 2; echo q; sleep 4" --play-file /tmp/left_msg.wav --auto-play
+# El IVR saluda (~6 s), da el menú (~14 s), espera 3 s, avisa (~6 s) y graba
+# tras el tono (~31 s desde que contesta): la llamada dura 44 s (~12 s grabados).
+ue_run 1 pjV.log "echo m; sleep 0.7; echo 'sip:0100002@$DOMAIN'; sleep 44; echo h; sleep 2; echo q; sleep 4" --play-file /tmp/left_msg.wav --auto-play
 wait_pj 25 pjV.log "Call 0 state changed to CONFIRMED"; RVC=$?
 V_AFTER=$V_BEFORE; i=0
 while [ "$V_AFTER" -le "$V_BEFORE" ] && [ "$i" -lt 50 ]; do

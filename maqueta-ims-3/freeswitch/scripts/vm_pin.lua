@@ -8,7 +8,11 @@
 -- Uso dialplan: answer; set vm_domain=<dominio>; lua vm_pin.lua ${vm_domain} ${caller_id_number}; hangup
 
 local domain = argv[1] or session:getVariable("vm_domain") or ""
-local caller = argv[2] or session:getVariable("caller_id_number") or "-"
+-- Dueño del buzón: X-Mailbox-Owner, que fija AS-Front desde la señalización del
+-- operador (P-Served-User o P-Asserted-Identity: identidad ya autenticada por la
+-- red). Respaldo: el número que llama.
+local owner_hdr = session:getVariable("sip_h_X-Mailbox-Owner") or ""
+local caller = (owner_hdr:match("^%d+$") and owner_hdr) or argv[2] or session:getVariable("caller_id_number") or "-"
 -- UI/API (Flask :8888): IP fija en compose local; en Swarm, UI_API_HOST=mims3_ui:8888.
 local ui_host = os.getenv("UI_API_HOST") or "172.32.0.14:8888"
 local prompt = "/mnt/freeswitch/audio/pin_prompt.wav"
@@ -35,7 +39,9 @@ end
 -- se implementa aquí:  1 = escuchar el siguiente mensaje ; tras escucharlo:
 -- 7 = borrar, 2 = guardar, # = siguiente sin cambios.
 local api = freeswitch.API()
-local menu_prompt = "/mnt/freeswitch/audio/menu.wav"
+local audio = "/mnt/freeswitch/audio/"
+local menu_prompt = audio .. "vms_escuchar_siguiente.wav"
+local options_prompt = audio .. "vms_opciones_mensaje.wav"
 
 local function list_messages(user, dom)
   local out = api:executeString("vm_list " .. user .. "@" .. dom) or ""
@@ -70,6 +76,10 @@ end
 function retrieve(user, dom)
   local msgs = list_messages(user, dom)
   freeswitch.consoleLog("notice", "VMS_RETRIEVE start caller=" .. user .. " mensajes=" .. #msgs .. "\n")
+  if #msgs == 0 then
+    session:streamFile(audio .. "vms_sin_mensajes.wav")
+    return false
+  end
   for _, m in ipairs(msgs) do
     if not session:ready() then return end
     session:execute("play_and_get_digits", "1 1 2 10000 # " .. menu_prompt .. " silence_stream://250 vm_menu_digit [1#]")
@@ -78,7 +88,7 @@ function retrieve(user, dom)
     freeswitch.consoleLog("notice", "VMS_PLAY uuid=" .. m.uuid .. " from=" .. m.from .. "\n")
     session:streamFile(m.file)
     api:executeString("vm_read " .. user .. "@" .. dom .. " read " .. m.uuid)
-    session:execute("play_and_get_digits", "1 1 2 10000 # silence_stream://250 silence_stream://250 vm_act_digit [27#]")
+    session:execute("play_and_get_digits", "1 1 2 10000 # " .. options_prompt .. " silence_stream://250 vm_act_digit [27#]")
     local a = session:getVariable("vm_act_digit") or ""
     if a == "7" then
       api:executeString("vm_delete " .. user .. "@" .. dom .. " " .. m.uuid)
@@ -89,6 +99,7 @@ function retrieve(user, dom)
       update_mwi(user, dom)
     end
   end
+  return true
 end
 
 local tries = 2
@@ -104,7 +115,8 @@ while tries > 0 do
     local resp = api_post("/api/pin/auth", "caller=" .. caller .. "&pin=" .. pin)
     if resp:find('"ok":true') or resp:find('"ok": true') then
       freeswitch.consoleLog("notice", "VMS_PIN ok caller=" .. caller .. "\n")
-      retrieve(caller, domain)
+      if retrieve(caller, domain) and session:ready() then session:streamFile(audio .. "vms_fin_mensajes.wav") end
+      if session:ready() then session:streamFile(audio .. "vms_adios.wav") end
       freeswitch.consoleLog("notice", "VMS_RETRIEVE end caller=" .. caller .. "\n")
       freeswitch.consoleLog("notice", "VMS_PIN done caller=" .. caller .. "\n")
       return

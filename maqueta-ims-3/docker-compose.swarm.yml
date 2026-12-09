@@ -173,10 +173,18 @@ services:
       - {target: 49997, published: 49997, protocol: udp, mode: host}
       - {target: 49998, published: 49998, protocol: udp, mode: host}
       - {target: 49999, published: 49999, protocol: udp, mode: host}
+    environment:
+      # Tope de sesiones de media: las nuevas se rechazan, las activas no se degradan.
+      RTP_MAX_SESSIONS: "2000"
     deploy:
       replicas: 1
       restart_policy:
         condition: any
+      # Reserva de CPU: la media no compite a ciegas con la señalización del nodo.
+      resources:
+        reservations:
+          cpus: "1"
+          memory: 256M
       placement:
         constraints:
           - node.labels.role == core-ims
@@ -354,10 +362,17 @@ services:
           - asfront-isc
           - asfront.${IMS_DOMAIN}
           - asfront-isc.${IMS_DOMAIN}
+    environment:
+      # Tope de INVITE nuevos/s hacia el pool de FreeSWITCH (503 + Retry-After).
+      ASFRONT_MAX_CPS: "200"
     deploy:
       replicas: 1
       restart_policy:
         condition: any
+      resources:
+        limits:
+          cpus: "1"
+          memory: 512M
       placement:
         constraints:
           - node.labels.role == core-ims
@@ -370,25 +385,51 @@ services:
     tty: true
     environment:
       UI_API_HOST: mims3_ui:8888
+      # Control de sobrecarga por réplica: al tope responde 503 y AS-Front
+      # reintenta en otra réplica.
+      FS_MAX_SESSIONS: "500"
+      FS_SPS: "50"
     container_name: !reset null
     restart: !reset null
     depends_on: !reset []
     env_file:
       - .env.swarm
     dns: !reset []
-    volumes:
+    # Pool sin estado: las réplicas comparten la BD de buzones (directorio e
+    # índice de mensajes en MySQL) y los audios (volumen fs_voicemail; en
+    # producción, almacenamiento de objetos o NFS). Sin fs_db: cada réplica
+    # tiene su SQLite de sesiones SIP propio.
+    volumes: !override
       - /home/administrator/maqueta-ims-3/freeswitch:/mnt/freeswitch
       - /home/administrator/maqueta-ims-3/freeswitch/scripts:/usr/share/freeswitch/scripts
       - /home/administrator/maqueta-ims-3/freeswitch/vms:/var/lib/freeswitch/storage/vms
+      - fs_voicemail:/var/lib/freeswitch/storage/voicemail
+      - /etc/localtime:/etc/localtime:ro
+    secrets:
+      - source: mims3_fs_db_pass
+        target: fs_db_pass
     networks:
       default:
         ipv4_address: !reset null
         aliases:
           - freeswitch
     deploy:
-      replicas: 1
+      # Escalar: docker service scale mims3_freeswitch=N (AS-Front lo incorpora solo).
+      replicas: 2
       restart_policy:
         condition: any
+      update_config:
+        parallelism: 1
+        delay: 15s
+        order: start-first
+        failure_action: rollback
+      resources:
+        limits:
+          cpus: "2"
+          memory: 2G
+        reservations:
+          cpus: "0.5"
+          memory: 512M
       placement:
         constraints:
           - node.labels.role == ivr
@@ -512,3 +553,9 @@ networks:
   management:
     external: true
     name: mims3_management
+
+# Contraseña del usuario MySQL "freeswitch" (BD de buzones). La crea
+# scripts/desplegar_dev.sh (docker secret create mims3_fs_db_pass).
+secrets:
+  mims3_fs_db_pass:
+    external: true

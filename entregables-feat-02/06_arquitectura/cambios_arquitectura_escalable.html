@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Buzones a escala operador</title>
+<meta name="claude:search" content="Resumen de los cambios de arquitectura de un servicio de buzón de voz e IVR sobre IMS para un operador móvil con millones de buzones. Un diagrama separa el core del operador del servicio propio con su pool de FreeSWITCH y su base de datos de buzones; debajo, una tabla antes y después de seis consideraciones, el resultado del despliegue, el dimensionamiento y los pendientes. Lámina técnica sobre fondo azul profundo.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@300;400;600;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: resumen para exponer al equipo y a dirección en pocos minutos
+   IDEA lámina de atlas técnico, misma familia que la página del recorrido
+   PICTURE frontera operador / nuestro servicio con el pool y la BD de buzones
+   COLOUR mar profundo #0a2540, blanco, cielo #8fd3ff (control), rosa #ff5c8a (voz y alertas)
+   TYPE Hanken Grotesk 300 en títulos, Hanken Grotesk en texto
+   LAYOUT hallazgo arriba, diagrama ancho, tabla antes/después, cifras y pendientes en columnas */
+:root{color-scheme:dark;--bg:#0a2540;--ink:#fff;--mut:#b9c9db;--sky:#8fd3ff;--pink:#ff5c8a;--line:#24476b;--card:#0f2f52}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Hanken Grotesk",system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(28px,4vw,56px) max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font-weight:300;font-size:clamp(32px,4.4vw,50px);line-height:1.05;letter-spacing:-.02em;margin:0 0 12px;text-wrap:balance}
+h2{font-weight:600;font-size:24px;line-height:1.2;margin:0 0 16px}
+.lead{color:var(--mut);max-width:72ch;margin:0 0 22px;font-size:17px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(10em,1fr));gap:12px;margin:0 0 24px}
+.kpi{border-top:2px solid var(--sky);padding-top:8px}
+.kpi b{display:block;font-size:clamp(26px,3vw,34px);font-weight:300;line-height:1.1}
+.kpi span{color:var(--mut);font-size:14px}
+.kpi.p{border-color:var(--pink)}
+.scroll{overflow-x:auto}
+.dia{display:block;width:100%;min-width:740px;height:auto}
+.dia text{fill:var(--ink);font:14px "Hanken Grotesk",sans-serif}
+.dia .t{font-weight:700;font-size:15px}
+.dia .s{fill:var(--mut);font-size:12.5px}
+.dia .lc{fill:var(--sky);font-size:12.5px}
+.dia .lm{fill:var(--pink);font-size:12.5px}
+figure{margin:0}
+figcaption{color:var(--mut);font-size:15px;margin-top:10px;max-width:80ch}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th,td{text-align:left;vertical-align:top;padding:10px 12px;border-bottom:1px solid var(--line)}
+th{color:var(--mut);font-weight:600;font-size:14px}
+td:first-child{font-weight:700;white-space:nowrap;color:var(--sky)}
+td.b{color:var(--mut)}
+.num td{text-align:right;white-space:nowrap}
+.num td:first-child,.num th:first-child{text-align:left}
+.num th{text-align:right}
+.num td.hl{color:var(--sky);font-weight:700}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(24px,4vw,56px)}
+ul.ev,ol.next{margin:0;padding-left:20px}
+ul.ev li,ol.next li{margin-bottom:8px}
+code{font-family:ui-monospace,Menlo,monospace;font-size:.92em;color:var(--ink);overflow-wrap:anywhere}
+pre{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:14px;overflow-x:auto;font-size:14px;margin:0}
+.note{color:var(--mut);font-size:14px}
+.foot{color:var(--mut);font-size:13px;border-top:1px solid var(--line)}
+@media(max-width:860px){.two{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{border:0;padding:3px 0;white-space:normal}.stack td::before{content:attr(data-l);display:block;color:var(--mut);font-size:12px;font-weight:400}}
+</style>
+</head>
+<body>
+<section class="band">
+<div class="wrap">
+<h1>El core es del operador; nosotros crecemos añadiendo FreeSWITCH detrás de AS-Front</h1>
+<p class="lead">Cambios de arquitectura del servicio de buzón de voz e IVR para un operador móvil grande (Millicom), con millones de buzones y varios mensajes por buzón. Desplegado y probado en DEV el 9 de diciembre de 2026.</p>
+<div class="kpis">
+<div class="kpi"><b>22/22</b><span>prueba E2E en DEV con 2 réplicas</span></div>
+<div class="kpi"><b>≤ 6 s</b><span>en sacar del pool una réplica caída</span></div>
+<div class="kpi"><b>1 comando</b><span>para escalar el pool de FreeSWITCH</span></div>
+<div class="kpi p"><b>8,3 TB</b><span>disco aprovisionado para 10 M buzones en Opus</span></div>
+</div>
+<figure>
+<div class="scroll">
+<svg class="dia" viewBox="0 0 1100 330" role="img" aria-label="El core del operador entrega la llamada con P-Served-User a AS-Front, que reparte por hash del dueño entre varias réplicas de FreeSWITCH que comparten la BD de buzones y el almacenamiento de audios; la voz va aparte por RTPEngine.">
+<defs>
+<marker id="ac" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#8fd3ff"/></marker>
+<marker id="am" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#ff5c8a"/></marker>
+</defs>
+<rect x="0" y="0" width="430" height="330" rx="12" fill="#8fd3ff" fill-opacity=".06"/>
+<rect x="450" y="0" width="650" height="330" rx="12" fill="#8fd3ff" fill-opacity=".11"/>
+<text x="20" y="30" class="lc" style="font-weight:700">CORE DEL OPERADOR (no lo tocamos)</text>
+<text x="470" y="30" class="lc" style="font-weight:700">NUESTRO SERVICIO</text>
+<g fill="#0f2f52" stroke="#3a6a96" stroke-width="1.5">
+<rect x="20" y="70" width="110" height="60" rx="8"/>
+<rect x="170" y="70" width="230" height="60" rx="8"/>
+<rect x="170" y="230" width="230" height="60" rx="8" stroke="#ff5c8a"/>
+<rect x="480" y="70" width="170" height="60" rx="8"/>
+<rect x="730" y="58" width="150" height="54" rx="8"/>
+<rect x="730" y="122" width="150" height="54" rx="8"/>
+<rect x="730" y="186" width="150" height="54" rx="8" stroke-dasharray="5 4"/>
+<rect x="940" y="70" width="140" height="60" rx="8"/>
+<rect x="940" y="160" width="140" height="60" rx="8"/>
+</g>
+<text x="75" y="105" text-anchor="middle" class="t">Teléfono</text>
+<text x="285" y="97" text-anchor="middle" class="t">P/I/S-CSCF + HSS</text>
+<text x="285" y="117" text-anchor="middle" class="s">iFC o desvío hacia nosotros</text>
+<text x="285" y="257" text-anchor="middle" class="t">RTPEngine</text>
+<text x="285" y="277" text-anchor="middle" class="s">ancla de la voz</text>
+<text x="565" y="97" text-anchor="middle" class="t">AS-Front</text>
+<text x="565" y="117" text-anchor="middle" class="s">dueño · tope · failover</text>
+<text x="805" y="90" text-anchor="middle" class="t">FreeSWITCH 1</text>
+<text x="805" y="154" text-anchor="middle" class="t">FreeSWITCH 2</text>
+<text x="805" y="218" text-anchor="middle" class="t">FreeSWITCH N</text>
+<text x="1010" y="97" text-anchor="middle" class="t">BD de buzones</text>
+<text x="1010" y="117" text-anchor="middle" class="s">vas.mailbox + índice</text>
+<text x="1010" y="187" text-anchor="middle" class="t">Audios</text>
+<text x="1010" y="207" text-anchor="middle" class="s">almacenamiento común</text>
+<g stroke="#8fd3ff" stroke-width="2.5" fill="none" marker-end="url(#ac)">
+<line x1="132" y1="100" x2="166" y2="100"/>
+<line x1="402" y1="100" x2="476" y2="100"/>
+<line x1="652" y1="95" x2="726" y2="85"/>
+<line x1="652" y1="105" x2="726" y2="149"/>
+<line x1="652" y1="115" x2="726" y2="210"/>
+<line x1="882" y1="100" x2="936" y2="100"/>
+<line x1="882" y1="160" x2="936" y2="185"/>
+</g>
+<text x="440" y="62" text-anchor="middle" class="lc">P-Served-User</text>
+<text x="440" y="78" text-anchor="middle" class="lc">P-Asserted-Identity</text>
+<text x="600" y="200" text-anchor="middle" class="lc">hash del dueño</text>
+<text x="600" y="216" text-anchor="middle" class="lc">+ failover</text>
+<g stroke="#ff5c8a" stroke-width="3" fill="none" stroke-dasharray="8 4" marker-start="url(#am)" marker-end="url(#am)">
+<path d="M75 134V258H164"/>
+<path d="M404 258H805V244"/>
+</g>
+<text x="600" y="300" text-anchor="middle" class="lm">voz RTP: nunca pasa por los CSCF</text>
+</svg>
+</div>
+<figcaption>Lo que el operador configura es solo la iFC o desvío hacia AS-Front y las cabeceras de identidad. Lo que escalamos nosotros es el pool de FreeSWITCH, que no guarda estado propio: todo vive en la BD de buzones y en el almacenamiento de audios.</figcaption>
+</figure>
+</div>
+</section>
+
+<section class="band" style="padding-top:0">
+<div class="wrap">
+<h2>Seis consideraciones, antes y ahora</h2>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Consideración</th><th>Antes</th><th>Ahora</th></tr></thead>
+<tbody>
+<tr><td>Core del operador</td><td class="b">La maqueta suponía que el core era nuestro</td><td>Solo acordamos con el operador iFC/desvío a nuestra dirección SIP y las cabeceras. Nuestro HSS pasa a ser un simulador.</td></tr>
+<tr><td>Dueño del buzón</td><td class="b">Se deducía del Request-URI y del From; AS-Front borraba P-Served-User</td><td>AS-Front lo lee de <code>P-Served-User</code> → Request-URI → <code>P-Asserted-Identity</code> y lo pasa como <code>X-Mailbox-Owner</code>.</td></tr>
+<tr><td>BD de buzones</td><td class="b">Un XML por buzón, terminals.json y un SQLite local</td><td><code>vas.mailbox</code> es la fuente de verdad; el índice de mensajes también está en MySQL. Sin XML ni reloadxml.</td></tr>
+<tr><td>Varios FreeSWITCH</td><td class="b">Un único FreeSWITCH fijo</td><td>Dispatcher por hash del dueño, sondeo OPTIONS cada 5 s y failover. 2 réplicas en DEV.</td></tr>
+<tr><td>Saturación</td><td class="b">Sin topes: el exceso degradaba a todos</td><td>Topes con 503: 200 INVITE/s en AS-Front, 500 sesiones por réplica, 2000 en RTPEngine. Límites de CPU y RAM.</td></tr>
+<tr><td>Despliegue y escalado</td><td class="b">Manual, servicio por servicio</td><td>Script idempotente, secreto Docker, rolling update sin corte y <code>docker service scale</code>.</td></tr>
+</tbody>
+</table>
+</div>
+</div>
+</section>
+
+<section class="band" style="padding-top:0">
+<div class="wrap two">
+<div>
+<h2>Probado en DEV</h2>
+<ul class="ev">
+<li>Las 2 réplicas leen el directorio y el índice de la BD de buzones; el pool del dispatcher tiene 2 destinos activos.</li>
+<li>Regresión Swarm <b>22/22</b>: registro, IVR, depósito, aviso MWI y recuperación con PIN.</li>
+<li>Cada dueño cae siempre en la misma réplica (UE1 en una, UE2 en la otra).</li>
+<li>Al detener una réplica salió del pool en ≤ 6 s; Swarm creó otra y AS-Front la sumó sola a los ~30 s.</li>
+<li>No se reiniciaron los CSCF, el HSS ni MySQL.</li>
+</ul>
+<p class="note">Respaldos en los nodos con el tag <code>buzones-20261209</code>; la reversión está en el documento de cambios.</p>
+</div>
+<div>
+<h2>Cuánto disco hace falta</h2>
+<div class="scroll">
+<table class="num">
+<thead><tr><th>Buzones</th><th>WAV actual</th><th>Opus 16 kbit/s</th></tr></thead>
+<tbody>
+<tr><td>1 M</td><td>6,5 TB</td><td class="hl">0,83 TB</td></tr>
+<tr><td>10 M</td><td>64,6 TB</td><td class="hl">8,3 TB</td></tr>
+<tr><td>30 M</td><td>194 TB</td><td class="hl">25 TB</td></tr>
+</tbody>
+</table>
+</div>
+<p class="note">Aprovisionado (2 copias + 30 %), 5 mensajes de 30 s por buzón. Con 10 M buzones, unas 3 900 llamadas simultáneas en hora pico: unas 10 réplicas de FreeSWITCH de 4 vCPU. Son supuestos: el RFP no fija el tráfico.</p>
+</div>
+</div>
+</section>
+
+<section class="band" style="padding-top:0">
+<div class="wrap two">
+<div>
+<h2>Siguiente fase, para producción</h2>
+<ol class="next">
+<li>Audios en almacenamiento de objetos (S3/MinIO) y grabación en Opus.</li>
+<li>Nodos de media propios para RTPEngine, con reenvío en kernel.</li>
+<li>MySQL en alta disponibilidad, con respaldo diario y sin root abierto.</li>
+<li>API de aprovisionamiento para el BSS del operador.</li>
+<li>Acuerdo de interfaz SIP con el operador: dirección, TLS, cabeceras, E.164 y MWI.</li>
+<li>Validación del PIN en un servicio propio replicado, fuera de la UI.</li>
+</ol>
+</div>
+<div>
+<h2>Operar</h2>
+<pre><code># desplegar o actualizar DEV
+bash scripts/desplegar_dev.sh &lt;tag&gt;
+
+# crecer
+docker service scale mims3_freeswitch=4
+
+# ver el pool del dispatcher
+docker exec &lt;asfront&gt; kamcmd -s \
+  unix:/run/kamailio/kamailio_asfront_ctl dispatcher.list</code></pre>
+</div>
+</div>
+</section>
+<footer class="band foot"><div class="wrap">Maqueta IMS uVAS · documento completo en entregables-feat-02/06_arquitectura/CAMBIOS_ARQUITECTURA_ESCALABLE.md · HLD v1.1, ADR-06 a ADR-10.</div></footer>
+</body>
+</html>

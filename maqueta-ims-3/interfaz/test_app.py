@@ -108,6 +108,15 @@ class ImsClientTests(unittest.TestCase):
         self.assertNotIn("001011234567890", diagnostics)
 
     @patch("app.sh", return_value=(0, ""))
+    def test_kill_sip_quits_before_forcing(self, run_command=None):
+        with patch("app.sh", return_value=(0, "")) as sh:
+            app.kill_sip()
+        cmd = sh.call_args.args[1]
+        self.assertLess(cmd.index("touch /tmp/pj_quit"), cmd.index("pkill -9"))
+        self.assertNotIn("pjsua", cmd)  # pkill -f no debe matar a este shell
+        self.assertIn("$1 !~ /^Z/", cmd)  # ignora zombis
+
+    @patch("app.sh", return_value=(0, ""))
     def test_pjsua_diagnostics_reports_empty_log(self, _sh):
         self.assertEqual(
             app.pjsua_diagnostics("pj1.log"),
@@ -123,7 +132,10 @@ class ImsClientTests(unittest.TestCase):
         app.launch_pjsua("1")
         self.assertEqual(run_command.call_count, 2)
         launch = run_command.call_args_list[1]
-        self.assertIn("tail -f /dev/null |", launch.args[1])
+        # stdin abierto hasta la bandera de salida; luego 'q' (des-registro)
+        self.assertIn("until [ -f /tmp/pj_quit ]", launch.args[1])
+        self.assertIn("echo q", launch.args[1])
+        self.assertIn("touch /tmp/pj_quit", run_command.call_args_list[0].args[1])
         self.assertIn("/mnt/softphone/scripts/ue.sh 1", launch.args[1])
         self.assertIn("rm -f /tmp/pj1.log", launch.args[1])
 
@@ -145,3 +157,68 @@ class ImsClientTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TerminalTests(unittest.TestCase):
+    def setUp(self):
+        self.client = app.app.test_client()
+        self.calls = []
+
+    def fake_sh(self, ct, cmd, timeout=15):
+        self.calls.append((ct, cmd))
+        if "SELECT msisdn, imsi" in cmd:
+            return 0, "0010100001 001011234567890\n0010188001 001018888000001\n"
+        if "SELECT msisdn, estado" in cmd:
+            return 0, ("0010100001\tactivo\t2026-12-01 10:00\tUE1\n"
+                       "0010100002\tactivo\t2026-12-01 10:00\tUE2\n"
+                       "0010100010\tactivo\t2026-12-09 09:00\tDemo\n")
+        if "python3 <<'PYEOF'" in cmd:
+            return 0, "OK\n"
+        return 0, ""
+
+    def test_add_rejects_numbers_outside_the_mailbox_range(self):
+        r = self.client.post("/api/terminals", json={"msisdn": "3001234567", "pin": "1234"})
+        self.assertEqual(r.status_code, 400)
+
+    def test_add_rejects_bad_pin(self):
+        r = self.client.post("/api/terminals", json={"msisdn": "0010100010", "pin": "12a4"})
+        self.assertEqual(r.status_code, 400)
+
+    def test_add_provisions_hss_mailbox_and_hashed_pin(self):
+        with patch("app.sh", side_effect=self.fake_sh), patch("app.save_terminals", return_value=True), \
+                patch("app.load_terminals", return_value={}), patch("app.pin_schema_ready", return_value=True), \
+                patch("app.mailbox_schema_ready", return_value=True), patch("app.fs_all", return_value=1):
+            r = self.client.post("/api/terminals", json={"msisdn": "0010100010", "pin": "4321", "nombre": "Demo<b>"})
+        body = r.get_json()
+        self.assertTrue(body["ok"], body)
+        self.assertEqual(len(body["softphone"]["contrasena"]), 32)
+        cmds = "\n".join(c for _, c in self.calls)
+        self.assertIn("'001017700000010'", cmds)            # IMSI derivada
+        self.assertIn("INSERT INTO vas.mailbox", cmds)
+        self.assertIn("('0010100010', 'Demob')", cmds)       # nombre saneado
+        self.assertNotIn("reloadxml", cmds)                 # sin XML por buzón
+        self.assertIn("pbkdf2_sha256:", cmds)
+        self.assertNotIn("4321", cmds)                      # el PIN nunca en claro
+
+    def test_add_existing_subscriber_keeps_its_key(self):
+        with patch("app.sh", side_effect=self.fake_sh), patch("app.save_terminals", return_value=True), \
+                patch("app.load_terminals", return_value={}), patch("app.pin_schema_ready", return_value=True), \
+                patch("app.mailbox_schema_ready", return_value=True), patch("app.fs_all", return_value=1):
+            r = self.client.post("/api/terminals", json={"msisdn": "0010100001", "pin": "1111"})
+        body = r.get_json()
+        self.assertTrue(body["ok"], body)
+        self.assertNotIn("contrasena", body["softphone"])
+        self.assertFalse(any("INSERT INTO auc" in c for _, c in self.calls))
+
+    def test_delete_protects_e2e_ues(self):
+        r = self.client.delete("/api/terminals/0010100002")
+        self.assertEqual(r.status_code, 409)
+
+    def test_list_merges_hss_mailboxes_and_hides_load_subscribers(self):
+        with patch("app.sh", side_effect=self.fake_sh), patch("app.mailbox_schema_ready", return_value=True):
+            rows = self.client.get("/api/terminals").get_json()["terminales"]
+        nums = [t["msisdn"] for t in rows]
+        self.assertEqual(nums, ["0010100001", "0010100002", "0010100010"])
+        self.assertTrue(rows[0]["hss"] and rows[0]["buzon"] and rows[0]["protegido"])
+        self.assertFalse(rows[2]["hss"])
+        self.assertEqual(rows[2]["nombre"], "Demo")

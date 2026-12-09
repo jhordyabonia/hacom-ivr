@@ -23,6 +23,7 @@
     <button class="tab" data-tab="prueba">Prueba E2E</button>
     <button class="tab" data-tab="operacion">Operación</button>
     <button class="tab" data-tab="vms">VMS</button>
+    <button class="tab" data-tab="terminales">Terminales</button>
     <button class="tab" data-tab="config">Configuración</button>
     <button class="tab" data-tab="logs">Logs</button>
   </nav>
@@ -74,13 +75,14 @@
     <section id="tab-vms" class="panel">
       <div class="card">
         <h2>Buzón de voz (VMS) <button class="mini" onclick="loadVMS()">Actualizar</button></h2>
-        <p class="desc">El Application Server (Asterisk) y una regla iFC encaminan al buzón
-          <b>0100003</b>: el UE llama, el AS saluda (IVR + prompts vm-*), graba el mensaje y lo
-          guarda en <code>.../voicemail/default/0100003/INBOX</code> (msg*.WAV).</p>
+        <p class="desc">El UE llama al IVR <b>0100002</b> (iFC → AS-Front → FreeSWITCH): tras la
+          bienvenida y el menú, sin dígito en 3 s avisa, da el tono y graba en el INBOX del buzón
+          <b>0100003</b> (<code>.../storage/vms/0100003/INBOX</code>, msg*.wav). El 0100003 solo
+          reproduce y borra mensajes.</p>
         <div id="vms-status" class="kv"></div>
         <div id="vms-messages"></div>
         <div class="ops">
-          <button class="primary" id="vms-run">▶  Prueba VMS (UE1 → 0100003)</button>
+          <button class="primary" id="vms-run">▶  Prueba VMS (UE1 → IVR 0100002 → buzón 0100003)</button>
         </div>
         <div id="vms-result" class="console"><span class="dim">—</span></div>
 
@@ -108,6 +110,36 @@
           </div>
           <div id="vms-send-result" class="console"><span class="dim">—</span></div>
         </div>
+      </div>
+    </section>
+
+    <!-- ======================= TERMINALES ======================= -->
+    <section id="tab-terminales" class="panel">
+      <div class="card">
+        <h2>Registrar un terminal nuevo</h2>
+        <p class="desc">Da de alta un softphone y su buzón de voz en un solo paso: abonado IMS en el
+          HSS (con la iFC de la maqueta), buzón en FreeSWITCH y PIN del buzón en MySQL.
+          Numeración <b>00101XXXXX</b> (10 dígitos).</p>
+        <form id="term-form" class="term-form" autocomplete="off">
+          <label>Número (MSISDN)
+            <input id="term-msisdn" inputmode="numeric" pattern="00101[0-9]{5}" maxlength="10"
+                   placeholder="0010100010" required></label>
+          <label>Nombre / usuario
+            <input id="term-nombre" maxlength="40" placeholder="Ej.: Celular demo"></label>
+          <label>PIN del buzón (4 dígitos)
+            <input id="term-pin" inputmode="numeric" pattern="[0-9]{4}" maxlength="4"
+                   type="password" required></label>
+          <label class="check"><input type="checkbox" id="term-nueva-clave">
+            Generar una clave SIP nueva si el número ya existe</label>
+          <div class="ops"><button class="primary" id="term-submit" type="submit">＋ Registrar terminal</button></div>
+        </form>
+        <div id="term-result" class="console"><span class="dim">—</span></div>
+        <div id="term-creds" class="creds hidden"></div>
+      </div>
+      <div class="card">
+        <h2>Terminales registrados <button class="mini" onclick="loadTerminals()">Actualizar</button></h2>
+        <div id="term-list"><span class="dim">cargando…</span></div>
+        <p class="desc" id="term-help"></p>
       </div>
     </section>
 
